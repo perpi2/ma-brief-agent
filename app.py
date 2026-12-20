@@ -6,6 +6,7 @@ import os
 import threading
 import urllib.parse
 import webbrowser
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List
@@ -83,6 +84,7 @@ def _save_state() -> None:
             "sparkline_dates": item.get("sparkline_dates") or [],
             "latest_report_title": item.get("latest_report_title"),
             "latest_report_url": item.get("latest_report_url"),
+            "review": item.get("review") or {},
         }
 
     write_pipeline_summary_csv(OUTPUT_DIR, rows)
@@ -234,6 +236,41 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     return
                 entry = _run_target_and_store(company, ticker, sector)
                 self._send_json({"item": entry, "items": _STATE})
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, status=500)
+            return
+
+        if parsed.path == "/api/review":
+            try:
+                body = self._read_json_body()
+                company = (body.get("company") or "").strip().lower()
+                checks = [bool(c) for c in (body.get("checks") or [False, False, False])[:3]]
+                notes = [str(n or "").strip() for n in (body.get("notes") or ["", "", ""])[:3]]
+                links = [str(l or "").strip() for l in (body.get("links") or ["", "", ""])[:3]]
+                reviewer = str(body.get("reviewer") or "").strip()
+                done_count = sum(1 for c in checks if c)
+                status = "APPROVED" if done_count == 3 else ("IN_REVIEW" if done_count > 0 else "PENDING")
+                review_obj = {
+                    "checks": checks,
+                    "notes": notes,
+                    "links": links,
+                    "reviewer": reviewer,
+                    "status": status,
+                    "done_count": done_count,
+                    "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+                }
+                updated_item = None
+                with _LOCK:
+                    for item in _STATE:
+                        if item.get("company_name", "").lower() == company:
+                            item["review"] = review_obj
+                            updated_item = item
+                            break
+                    if updated_item is None:
+                        self._send_json({"error": "Company not found."}, status=404)
+                        return
+                    _save_state()
+                self._send_json({"item": updated_item, "items": _STATE})
             except Exception as exc:
                 self._send_json({"error": str(exc)}, status=500)
             return

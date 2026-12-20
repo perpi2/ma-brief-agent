@@ -140,6 +140,7 @@ def write_html_dashboard(
         item["sparkline_dates"] = extra.get("sparkline_dates") or []
         item["latest_report_title"] = extra.get("latest_report_title")
         item["latest_report_url"] = extra.get("latest_report_url")
+        item["review"] = extra.get("review") or {}
         payload.append(item)
 
     html = render_dashboard_html(payload, live_app=False, gemini_active=False)
@@ -429,18 +430,95 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
       margin-left: 2px;
     }
     .checklist {
-      margin-top: 20px;
-      padding-top: 16px;
-      border-top: 1px solid var(--border);
+      margin-top: 22px;
+      padding: 16px 18px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: #f8fafc;
     }
-    .checklist label {
+    .checklist-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .review-progress-track {
+      width: 100%;
+      height: 7px;
+      background: #e2e8f0;
+      border-radius: 999px;
+      overflow: hidden;
+      margin-bottom: 14px;
+    }
+    .review-progress-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--accent);
+      border-radius: 999px;
+      transition: width 0.2s, background 0.2s;
+    }
+    .review-progress-fill.done { background: var(--pass); }
+    .review-item {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+      transition: border-color 0.15s;
+    }
+    .review-item.checked { border-color: #86efac; background: #f0fdf4; }
+    .review-item label {
       display: flex;
       gap: 9px;
       align-items: flex-start;
       font-size: 13px;
-      margin-bottom: 9px;
+      font-weight: 500;
       cursor: pointer;
+      color: var(--navy);
     }
+    .review-fields {
+      display: grid;
+      grid-template-columns: 1.4fr 1fr;
+      gap: 8px;
+      margin-top: 8px;
+      padding-left: 22px;
+    }
+    @media (max-width: 600px) { .review-fields { grid-template-columns: 1fr; } }
+    .review-input {
+      width: 100%;
+      padding: 6px 9px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 12px;
+      background: #fff;
+    }
+    .review-input:focus { outline: none; border-color: var(--accent); }
+    .review-link-wrap { display: flex; gap: 6px; align-items: center; }
+    .review-open-link {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--accent);
+      text-decoration: none;
+      white-space: nowrap;
+      padding: 4px 7px;
+      background: #e0f2fe;
+      border-radius: 5px;
+    }
+    .review-open-link:hover { background: #bae6fd; }
+    .review-footer {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+    }
+    .review-pill-pending { background: #f1f5f9; color: #475569; }
+    .review-pill-progress { background: #fef3c7; color: #b45309; }
+    .review-pill-approved { background: var(--pass-bg); color: var(--pass); }
     .add-bar {
       background: var(--card);
       border: 1px solid var(--border);
@@ -641,6 +719,7 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
             <th>Price</th>
             <th>1Y Return</th>
             <th>Status</th>
+            <th>Review</th>
             <th>Sources</th>
             <th>Engine</th>
             <th id="removeColHeader" style="display:none;width:36px;"></th>
@@ -664,11 +743,22 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
       <div id="drawerLinks"></div>
       <div id="drawerSparkline"></div>
       <div class="brief-body" id="drawerBrief"></div>
-      <div class="checklist">
-        <h3 style="font-size:14px;color:var(--navy);margin-bottom:10px;">Mandatory Human Review Checklist</h3>
-        <label><input type="checkbox" /> Cross-check financial figures &amp; ownership against primary filings (Annual Report / Q-reports).</label>
-        <label><input type="checkbox" /> Confirm strategic overlap with relevant Business Area leaders.</label>
-        <label><input type="checkbox" /> Verify all cited external URLs are current and authoritative.</label>
+      <div class="checklist" id="reviewBox">
+        <div class="checklist-header">
+          <h3 style="font-size:14.5px;color:var(--navy);">Mandatory Human Review Checklist</h3>
+          <span class="pill review-pill-pending" id="reviewBadge">0 / 3 Pending</span>
+        </div>
+        <div class="review-progress-track">
+          <div class="review-progress-fill" id="reviewProgressFill"></div>
+        </div>
+        <div id="reviewItemsContainer"></div>
+        <div class="review-footer">
+          <input type="text" id="reviewerNameInput" class="review-input" style="max-width:220px;" placeholder="Reviewer name (e.g. Per Ihse)" />
+          <div style="display:flex;align-items:center;gap:10px;">
+            <span id="reviewSaveStatus" style="font-size:12px;color:var(--muted);"></span>
+            <button class="primary-btn" id="saveReviewBtn" style="padding:7px 14px;font-size:12.5px;">Save Review</button>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -979,9 +1069,104 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
 
       document.getElementById("drawerSparkline").innerHTML = renderSparklineSvg(row.sparkline, row.sparkline_dates, row.currency, retVal === null || retVal >= 0);
       document.getElementById("drawerBrief").innerHTML = renderMarkdown(row.brief_markdown);
-      document.querySelectorAll(".checklist input").forEach(cb => cb.checked = false);
+      renderReviewChecklist(row);
       document.getElementById("drawerBackdrop").classList.add("open");
     }
+
+    const REVIEW_PROMPTS = [
+      "Cross-check financial figures & ownership against primary filings (Annual Report / Q-reports).",
+      "Confirm strategic overlap with relevant Business Area leaders.",
+      "Verify all cited external URLs are current and authoritative."
+    ];
+    let currentDrawerCompany = null;
+
+    function updateReviewProgressUI() {
+      const boxes = [...document.querySelectorAll("#reviewItemsContainer input[type='checkbox']")];
+      const done = boxes.filter(b => b.checked).length;
+      const pct = Math.round((done / REVIEW_PROMPTS.length) * 100);
+      const fill = document.getElementById("reviewProgressFill");
+      const badge = document.getElementById("reviewBadge");
+      fill.style.width = `${pct}%`;
+      fill.classList.toggle("done", done === 3);
+      badge.className = "pill " + (done === 3 ? "review-pill-approved" : done > 0 ? "review-pill-progress" : "review-pill-pending");
+      badge.textContent = done === 3 ? "✓ Approved — Executive Ready" : `${done} / 3 Completed`;
+      boxes.forEach(b => b.closest(".review-item").classList.toggle("checked", b.checked));
+    }
+
+    function renderReviewChecklist(row) {
+      currentDrawerCompany = row.company_name;
+      const rev = row.review || {};
+      const checks = rev.checks || [false, false, false];
+      const notes = rev.notes || ["", "", ""];
+      const links = rev.links || ["", "", ""];
+      const container = document.getElementById("reviewItemsContainer");
+      container.innerHTML = "";
+
+      REVIEW_PROMPTS.forEach((labelText, idx) => {
+        const itemDiv = document.createElement("div");
+        itemDiv.className = "review-item" + (checks[idx] ? " checked" : "");
+        const linkVal = links[idx] || "";
+        itemDiv.innerHTML = `
+          <label>
+            <input type="checkbox" data-idx="${idx}" ${checks[idx] ? "checked" : ""} />
+            <span>${labelText}</span>
+          </label>
+          <div class="review-fields">
+            <input type="text" class="review-input rev-note" data-idx="${idx}" placeholder="Add analyst comment / finding..." value="${escapeHtml(notes[idx] || "")}" />
+            <div class="review-link-wrap">
+              <input type="url" class="review-input rev-link" data-idx="${idx}" placeholder="Evidence link (https://...)" value="${escapeHtml(linkVal)}" />
+              <a class="review-open-link" data-link-idx="${idx}" href="${escapeHtml(linkVal)}" target="_blank" rel="noopener" style="display:${linkVal.startsWith("http") ? "inline-block" : "none"};">Open ↗</a>
+            </div>
+          </div>
+        `;
+        const cb = itemDiv.querySelector("input[type='checkbox']");
+        cb.addEventListener("change", updateReviewProgressUI);
+        const linkInput = itemDiv.querySelector(".rev-link");
+        const openA = itemDiv.querySelector(".review-open-link");
+        linkInput.addEventListener("input", () => {
+          const v = linkInput.value.trim();
+          if (v.startsWith("http://") || v.startsWith("https://")) {
+            openA.href = v;
+            openA.style.display = "inline-block";
+          } else {
+            openA.style.display = "none";
+          }
+        });
+        container.appendChild(itemDiv);
+      });
+
+      document.getElementById("reviewerNameInput").value = rev.reviewer || "";
+      document.getElementById("reviewSaveStatus").textContent = rev.updated_at ? `Saved ${rev.updated_at}` : "";
+      document.getElementById("saveReviewBtn").style.display = IS_LIVE_APP ? "inline-block" : "none";
+      updateReviewProgressUI();
+    }
+
+    document.getElementById("saveReviewBtn").addEventListener("click", async () => {
+      if (!IS_LIVE_APP || !currentDrawerCompany) return;
+      const checks = [...document.querySelectorAll("#reviewItemsContainer input[type='checkbox']")].map(b => b.checked);
+      const notes = [...document.querySelectorAll("#reviewItemsContainer .rev-note")].map(i => i.value.trim());
+      const links = [...document.querySelectorAll("#reviewItemsContainer .rev-link")].map(i => i.value.trim());
+      const reviewer = document.getElementById("reviewerNameInput").value.trim();
+      const statusEl = document.getElementById("reviewSaveStatus");
+      statusEl.textContent = "Saving...";
+      try {
+        const resp = await fetch("/api/review", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ company: currentDrawerCompany, checks, notes, links, reviewer }),
+        });
+        const json = await resp.json();
+        if (!resp.ok || json.error) {
+          statusEl.textContent = `Error: ${json.error || resp.statusText}`;
+          return;
+        }
+        DATA = json.items || DATA;
+        render();
+        statusEl.textContent = `Saved ${json.item.review.updated_at}`;
+      } catch (err) {
+        statusEl.textContent = `Save failed: ${err}`;
+      }
+    });
 
     document.getElementById("closeDrawer").addEventListener("click", () => {
       document.getElementById("drawerBackdrop").classList.remove("open");
@@ -1052,6 +1237,13 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
           ? `<span class="${retVal >= 0 ? "ret-pos" : "ret-neg"}">${retVal >= 0 ? "+" : ""}${retVal.toFixed(1)}%</span>`
           : "—";
         const priceHtml = r.price ? `${r.price} ${r.currency || ""}` : "—";
+        const rev = r.review || {};
+        const revDone = rev.done_count || 0;
+        const revPill = revDone === 3
+          ? '<span class="pill review-pill-approved">✓ Approved</span>'
+          : revDone > 0
+            ? `<span class="pill review-pill-progress">${revDone}/3 In Review</span>`
+            : '<span class="pill review-pill-pending">Pending</span>';
         tr.innerHTML = `
           <td><strong>${r.company_name}</strong></td>
           <td><code style="font-size:12px;">${r.ticker || "—"}</code></td>
@@ -1059,6 +1251,7 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
           <td>${priceHtml}</td>
           <td>${retHtml}</td>
           <td><span class="pill ${pillClass}">${r.verification_status}</span></td>
+          <td>${revPill}</td>
           <td>${r.sources_found}</td>
           <td style="color:var(--muted);font-size:12px;">${r.engine}</td>
           ${IS_LIVE_APP ? '<td><button class="remove-btn" title="Remove">&times;</button></td>' : ""}
