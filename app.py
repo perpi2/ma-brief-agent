@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import csv
 import json
 import os
@@ -9,11 +10,14 @@ import webbrowser
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 
 from ma_brief_agent.fetchers import search_companies
+from ma_brief_agent.pdf_dd import answer_dd_question, extract_pdf_pages
+from ma_brief_agent.pptx_export import build_tear_sheet_pptx
 from ma_brief_agent.renderer import (
     render_dashboard_html,
+    slugify,
     write_html_dashboard,
     write_pipeline_summary_csv,
 )
@@ -22,6 +26,7 @@ from main import process_target
 BASE_DIR = Path(__file__).resolve().parent
 DATA_CSV = BASE_DIR / "data" / "swedish_targets.csv"
 OUTPUT_DIR = BASE_DIR / "output"
+DD_CACHE_DIR = OUTPUT_DIR / "dd_cache"
 STATE_FILE = OUTPUT_DIR / "pipeline_state.json"
 HOST = "127.0.0.1"
 PORT = 8765
@@ -85,6 +90,7 @@ def _save_state() -> None:
             "latest_report_title": item.get("latest_report_title"),
             "latest_report_url": item.get("latest_report_url"),
             "review": item.get("review") or {},
+            "dd_document": item.get("dd_document"),
         }
 
     write_pipeline_summary_csv(OUTPUT_DIR, rows)
@@ -141,6 +147,31 @@ def _append_to_targets_csv(company: str, ticker: str, sector: str) -> None:
         writer.writerows(existing)
 
 
+def _dd_cache_path(company_name: str) -> Path:
+    return DD_CACHE_DIR / f"{slugify(company_name)}_dd.json"
+
+
+def _save_dd_cache(company_name: str, filename: str, pages: List[Tuple[int, str]]) -> None:
+    DD_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "filename": filename,
+        "pages": [[int(p), text] for p, text in pages],
+    }
+    _dd_cache_path(company_name).write_text(
+        json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+    )
+
+
+def _load_dd_cache(company_name: str) -> Optional[Dict[str, Any]]:
+    path = _dd_cache_path(company_name)
+    if not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
 def _run_target_and_store(company: str, ticker: str, sector: str) -> Dict[str, Any]:
     row, brief_md, extra = process_target(
         company_name=company,
@@ -157,6 +188,15 @@ def _run_target_and_store(company: str, ticker: str, sector: str) -> Dict[str, A
         **extra,
     }
     with _LOCK:
+        prev = next(
+            (x for x in _STATE if x.get("company_name", "").lower() == company.lower()),
+            None,
+        )
+        if prev:
+            if prev.get("review") and not entry.get("review"):
+                entry["review"] = prev["review"]
+            if prev.get("dd_document") and not entry.get("dd_document"):
+                entry["dd_document"] = prev["dd_document"]
         _STATE[:] = [
             x for x in _STATE if x.get("company_name", "").lower() != company.lower()
         ]
@@ -218,6 +258,41 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_json({"results": results})
             return
 
+        if parsed.path == "/api/export/pptx":
+            try:
+                qs = urllib.parse.parse_qs(parsed.query)
+                company = (qs.get("company") or [""])[0].strip()
+                if not company:
+                    self._send_json({"error": "Missing 'company' query parameter."}, status=400)
+                    return
+                with _LOCK:
+                    target_item = next(
+                        (x for x in _STATE if x.get("company_name", "").lower() == company.lower()),
+                        None,
+                    )
+                if target_item is None:
+                    self._send_json({"error": f"Company '{company}' not found."}, status=404)
+                    return
+                pptx_bytes = build_tear_sheet_pptx(target_item)
+                filename = f"{slugify(company)}_tear_sheet.pptx"
+                OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+                (OUTPUT_DIR / filename).write_bytes(pptx_bytes)
+
+                self.send_response(200)
+                self.send_header(
+                    "Content-Type",
+                    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                )
+                self.send_header(
+                    "Content-Disposition", f'attachment; filename="{filename}"'
+                )
+                self.send_header("Content-Length", str(len(pptx_bytes)))
+                self.end_headers()
+                self.wfile.write(pptx_bytes)
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, status=500)
+            return
+
         self.send_error(404, "Not Found")
 
     def do_POST(self) -> None:
@@ -271,6 +346,75 @@ class DashboardHandler(BaseHTTPRequestHandler):
                         return
                     _save_state()
                 self._send_json({"item": updated_item, "items": _STATE})
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, status=500)
+            return
+
+        if parsed.path == "/api/dd/upload":
+            try:
+                body = self._read_json_body()
+                company = (body.get("company") or "").strip()
+                filename = (body.get("filename") or "filing.pdf").strip()
+                pdf_b64 = (body.get("pdf_base64") or "").strip()
+                if not company or not pdf_b64:
+                    self._send_json(
+                        {"error": "Provide 'company' and non-empty 'pdf_base64'."}, status=400
+                    )
+                    return
+                if "," in pdf_b64 and pdf_b64.startswith("data:"):
+                    pdf_b64 = pdf_b64.split(",", 1)[1]
+                pdf_bytes = base64.b64decode(pdf_b64)
+                if not pdf_bytes:
+                    self._send_json({"error": "Uploaded PDF is empty."}, status=400)
+                    return
+                pages = extract_pdf_pages(pdf_bytes)
+                _save_dd_cache(company, filename, pages)
+                dd_doc = {
+                    "filename": filename,
+                    "page_count": len(pages),
+                    "text_pages": sum(1 for _, t in pages if t),
+                    "uploaded_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+                }
+                with _LOCK:
+                    matched = None
+                    for item in _STATE:
+                        if item.get("company_name", "").lower() == company.lower():
+                            item["dd_document"] = dd_doc
+                            matched = item
+                            break
+                    if matched is None:
+                        self._send_json({"error": f"Company '{company}' not found."}, status=404)
+                        return
+                    _save_state()
+                self._send_json({"dd_document": dd_doc, "items": _STATE})
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, status=500)
+            return
+
+        if parsed.path == "/api/dd/ask":
+            try:
+                body = self._read_json_body()
+                company = (body.get("company") or "").strip()
+                question = (body.get("question") or "").strip()
+                if not company or not question:
+                    self._send_json(
+                        {"error": "Provide both 'company' and 'question'."}, status=400
+                    )
+                    return
+                cached = _load_dd_cache(company)
+                if not cached:
+                    self._send_json(
+                        {"error": "No PDF report uploaded for this company yet."}, status=400
+                    )
+                    return
+                pages = [(int(p), str(t)) for p, t in (cached.get("pages") or [])]
+                result = answer_dd_question(
+                    company_name=company,
+                    filename=str(cached.get("filename") or "filing.pdf"),
+                    pages=pages,
+                    question=question,
+                )
+                self._send_json(result)
             except Exception as exc:
                 self._send_json({"error": str(exc)}, status=500)
             return

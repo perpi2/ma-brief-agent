@@ -1,0 +1,4 @@
+# Optional dependencies for PDF Due Diligence Q&A and 1-Slide PowerPoint Tear Sheet export.
+# Core screening pipeline, CLI, tests, and web dashboard run on the Python standard library alone.
+pypdf>=5.0.0
+python-pptx>=1.0.0

@@ -1,60 +1,69 @@
 # M&A Target Screening & Intelligence Pipeline (`ma-brief-agent`)
 
-An automated Python workflow for early-stage M&A target screening and competitor intelligence. Given a single company or a batch CSV pipeline, the tool fetches external data via public HTTP APIs, optionally synthesizes an executive screening brief using the Gemini REST API, runs automated citation verification, and outputs source-linked Markdown briefs plus an Excel/Power BI-ready CSV summary.
+An automated Python workflow and local web app for M&A target screening, competitor intelligence, and preliminary due diligence. Given a single company, a batch CSV pipeline, or an interactive search in the dashboard, the tool fetches external data via public HTTP APIs (Wikipedia REST API, Yahoo Finance market/fundamental data, Google News RSS), synthesizes source-grounded executive briefs via the Gemini REST API, runs automated citation verification, and delivers:
 
-Built with **zero external runtime dependencies** (Python standard library only) so it runs reliably out of the box.
+- Source-linked Markdown briefs with a mandatory **Human Review Checklist**
+- A Power BI/Excel-ready `output/pipeline_summary.csv`
+- A local interactive web app (`app.py` / `start_app.bat`) with live ticker/name autocomplete, share-price charts, persistent analyst reviews with comments & evidence links
+- **Annual Report Due Diligence Q&A (`pdf_dd.py`)** — upload any annual or quarterly report PDF and ask questions in Swedish or English with verified `[p. N]` page citations and inspectable source excerpts
+- **1-Slide PowerPoint Tear Sheet Export (`pptx_export.py`)** — generate an executive 16:9 `.pptx` slide complete with KPI cards, a native editable share-price line chart, strategic summary, DD questions, and review sign-off status
+
+The core screening pipeline, CLI, unit tests, and HTML dashboard run on the **Python standard library alone**. Only the PDF Q&A and PowerPoint export features use optional packages listed in `requirements.txt`.
 
 ## Architecture
 
 ```text
-Target CSV / CLI  ──▶  fetchers.py (Wikipedia REST API + Google News RSS)
-                             │
-                             ▼
-                       analyzer.py (Gemini REST API w/ strict citation rules
-                                    OR deterministic offline fallback)
-                             │
-                             ▼
-                       verifier.py (Citation & structure verification gate)
-                             │
-                             ▼
-                       renderer.py (Markdown Brief + Human Review Checklist
-                                    + pipeline_summary.csv + dashboard.html)
+Target CSV / CLI / Web App (app.py)
+        │
+        ├──▶ fetchers.py     (Wikipedia REST + Yahoo Finance Chart/Fundamentals + Google News RSS)
+        ├──▶ analyzer.py     (Gemini REST API w/ strict citations OR deterministic fallback)
+        ├──▶ verifier.py     (Automated [Source N] citation & structure gate)
+        ├──▶ pdf_dd.py       (PDF page extraction, bilingual EN/SV retrieval, [p. N] verification)
+        ├──▶ pptx_export.py  (1-slide 16:9 PowerPoint Company Tear Sheet w/ native chart)
+        └──▶ renderer.py     (Markdown Brief + Interactive Review + CSV + HTML Dashboard)
 ```
 
 ## Key Design Principles
-- **Source-grounded AI output:** Every factual claim is tied to a numbered source (`[Source 1]`, `[Source 2]`) with its original URL and timestamp.
-- **Automated quality gate (`verifier.py`):** Flags missing citations, invalid/hallucinated source indices, and missing sections before output is marked `PASS`.
-- **Human-in-the-loop by default:** Every generated brief includes a mandatory **Human Review Checklist** before executive or Board distribution.
-- **Repeatable batch automation:** Processes a full M&A pipeline from `data/sample_targets.csv` and exports a structured `output/pipeline_summary.csv`.
+- **Source-grounded AI output:** Every screening claim cites `[Source N]`, and every PDF due diligence answer cites exact page numbers (`[p. N]`).
+- **Automated quality gates (`verifier.py`, `pdf_dd.py`):** Flags missing or invalid/hallucinated source/page citations before output is marked verified.
+- **Human-in-the-loop by default:** Every target includes a persistent **Mandatory Human Review Checklist** with progress bar, analyst comments, clickable evidence URLs, and approval status.
+- **Repeatable automation:** Processes full Nasdaq Stockholm / global pipelines from `data/swedish_targets.csv` or `data/sample_targets.csv` and keeps CSV & HTML dashboards in sync.
 
 ## Quick Start
 
-### 1. Run the offline demo (no API key or network required)
-```bash
-python main.py --demo
-```
-
-### 2. Screen a single live target company
-```bash
-python main.py --company "Trimble Inc." --ticker TRMB --sector "Geospatial Tech"
-```
-
-### 3. Batch-process an M&A target pipeline
-```bash
-python main.py --batch data/sample_targets.csv
-```
-
-### 4. Enable AI synthesis with the Gemini API (optional)
-Set `GEMINI_API_KEY` in your environment before running:
-
+### 1. Optional dependencies (for PDF Q&A and PowerPoint Tear Sheets)
 ```powershell
-$env:GEMINI_API_KEY="your_api_key_here"
-python main.py --company "Trimble Inc." --ticker TRMB
+pip install -r requirements.txt
 ```
 
-To force deterministic mode even when a key is set, pass `--no-llm`.
+### 2. Configure Gemini API key (optional)
+Copy `.env.example` to `.env` and add your key (`.env` is gitignored and never pushed to GitHub):
+```powershell
+Copy-Item .env.example .env
+# Edit .env and set GEMINI_API_KEY=...
+```
+
+### 3. Launch the Interactive Local Web App
+Double-click `start_app.bat` (or create a Desktop shortcut with `create_desktop_shortcut.ps1`), or run:
+```powershell
+python app.py
+```
+The dashboard opens at `http://127.0.0.1:8765`, where you can search companies by name/ticker, inspect charts & KPIs, upload annual/quarterly PDFs for Due Diligence Q&A, export 1-slide `.pptx` tear sheets, and save analyst reviews.
+
+### 4. CLI Usage
+```powershell
+# Offline demo (no API key or network required)
+python main.py --demo
+
+# Single live target company
+python main.py --company "Mycronic" --ticker MYCR.ST --sector "High-Precision Production Equipment"
+
+# Batch-process Swedish Nasdaq Stockholm targets
+python main.py --batch data/swedish_targets.csv
+```
+Pass `--no-llm` to force deterministic mode even when `GEMINI_API_KEY` is set.
 
 ## Run Unit Tests
-```bash
+```powershell
 python -m unittest discover -s tests -v
 ```

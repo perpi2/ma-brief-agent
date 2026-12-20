@@ -141,6 +141,7 @@ def write_html_dashboard(
         item["latest_report_title"] = extra.get("latest_report_title")
         item["latest_report_url"] = extra.get("latest_report_url")
         item["review"] = extra.get("review") or {}
+        item["dd_document"] = extra.get("dd_document")
         payload.append(item)
 
     html = render_dashboard_html(payload, live_app=False, gemini_active=False)
@@ -519,6 +520,126 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
     .review-pill-pending { background: #f1f5f9; color: #475569; }
     .review-pill-progress { background: #fef3c7; color: #b45309; }
     .review-pill-approved { background: var(--pass-bg); color: var(--pass); }
+    .pptx-btn {
+      background: #0b1f33 !important;
+      color: #fff !important;
+      border-color: #0b1f33 !important;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .pptx-btn:hover { background: #16324f !important; }
+    .pptx-btn:disabled { opacity: 0.65; cursor: wait; }
+    .pptx-status {
+      width: 100%;
+      font-size: 12px;
+      margin-top: -6px;
+      margin-bottom: 12px;
+      display: none;
+    }
+    .page-badge {
+      display: inline-block;
+      background: #ede9fe;
+      color: #5b21b6;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 4px;
+      margin-left: 2px;
+    }
+    .dd-card {
+      margin-top: 22px;
+      padding: 16px 18px;
+      border: 1px solid #cbd5e1;
+      border-radius: 12px;
+      background: #f8fafc;
+    }
+    .dd-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    .dd-upload-row {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    .dd-file-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 13px;
+      border-radius: 8px;
+      background: #fff;
+      border: 1.5px dashed #0284c7;
+      color: #0369a1;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    .dd-file-label:hover { background: #e0f2fe; }
+    .dd-chips {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+    .dd-chip {
+      border: 1px solid var(--border);
+      background: #fff;
+      color: #334155;
+      padding: 5px 10px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .dd-chip:hover { border-color: var(--accent); color: var(--accent); background: #f0f9ff; }
+    .dd-ask-row {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .dd-answer-box {
+      display: none;
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 13px 15px;
+      margin-top: 10px;
+    }
+    .dd-answer-meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .dd-excerpts {
+      margin-top: 10px;
+      border-top: 1px solid var(--border);
+      padding-top: 8px;
+      font-size: 12px;
+      color: #475569;
+    }
+    .dd-excerpts summary { cursor: pointer; font-weight: 600; color: #334155; }
+    .dd-excerpt-item {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 6px;
+      padding: 8px 10px;
+      margin-top: 6px;
+      white-space: pre-wrap;
+      line-height: 1.45;
+    }
     .add-bar {
       background: var(--card);
       border: 1px solid var(--border);
@@ -741,8 +862,41 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
       </div>
       <div id="drawerMetrics"></div>
       <div id="drawerLinks"></div>
+      <div id="pptxStatus" class="pptx-status"></div>
       <div id="drawerSparkline"></div>
       <div class="brief-body" id="drawerBrief"></div>
+      <div class="dd-card" id="ddCard" style="display:none;">
+        <div class="dd-header">
+          <h3 style="font-size:14.5px;color:var(--navy);">Annual Report Due Diligence (PDF Q&amp;A)</h3>
+          <span class="pill review-pill-pending" id="ddDocBadge">No PDF uploaded</span>
+        </div>
+        <div class="dd-upload-row">
+          <label class="dd-file-label" for="ddPdfInput">📄 Upload Annual / Q-Report PDF</label>
+          <input type="file" id="ddPdfInput" accept="application/pdf" style="display:none;" />
+          <span id="ddUploadStatus" style="font-size:12px;color:var(--muted);"></span>
+        </div>
+        <div class="dd-chips" id="ddQuickChips">
+          <button type="button" class="dd-chip" data-q="What share of revenue is recurring or software/SaaS? Cite exact figures and pages.">Recurring / software revenue split?</button>
+          <button type="button" class="dd-chip" data-q="What are the key risks and customer concentration mentioned in the report?">Key risks &amp; customer concentration?</button>
+          <button type="button" class="dd-chip" data-q="Summarize recent acquisitions, M&amp;A activity, and capital allocation.">Recent M&amp;A &amp; capital allocation?</button>
+          <button type="button" class="dd-chip" data-q="What are the profitability drivers, margins, and financial targets?">Profitability drivers &amp; financial targets?</button>
+        </div>
+        <div class="dd-ask-row">
+          <input type="text" id="ddQuestionInput" class="review-input" style="font-size:13px;padding:8px 11px;" placeholder="Ask a question in Swedish or English (e.g. Hur stor del av omsättningen är återkommande?)..." />
+          <button type="button" class="primary-btn" id="ddAskBtn" style="padding:8px 14px;font-size:12.5px;">Ask PDF</button>
+        </div>
+        <div class="dd-answer-box" id="ddAnswerBox">
+          <div class="dd-answer-meta">
+            <span id="ddVerifyPill" class="pill review-pill-pending"></span>
+            <span id="ddEngineMeta"></span>
+          </div>
+          <div class="brief-body" id="ddAnswerBody" style="font-size:13px;"></div>
+          <details class="dd-excerpts" id="ddExcerptsDetails" style="display:none;">
+            <summary>View retrieved PDF source page excerpts</summary>
+            <div id="ddExcerptsList"></div>
+          </details>
+        </div>
+      </div>
       <div class="checklist" id="reviewBox">
         <div class="checklist-header">
           <h3 style="font-size:14.5px;color:var(--navy);">Mandatory Human Review Checklist</h3>
@@ -953,6 +1107,7 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
       s = s.replace(/`([^`]+)`/g, '<code style="background:#f1f5f9;padding:1px 5px;border-radius:4px;font-size:12px;">$1</code>');
       s = s.replace(/\*([^*]+)\*/g, '<em>$1</em>');
       s = s.replace(/\[Source\s+(\d+)\]/g, '<span class="src-badge">Source $1</span>');
+      s = s.replace(/\[p\.\s*(\d+)\]/gi, '<span class="page-badge">p. $1</span>');
       return s;
     }
 
@@ -1065,13 +1220,204 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
       if (row.ticker) {
         links.push(`<a class="report-btn" href="https://finance.yahoo.com/quote/${encodeURIComponent(row.ticker)}/financials" target="_blank" rel="noopener">📊 Financials (Yahoo) ↗</a>`);
       }
+      if (IS_LIVE_APP) {
+        links.push(`<button type="button" class="report-btn pptx-btn" id="exportPptxBtn">📽 Export 1-Slide PPTX ⬇</button>`);
+      }
       document.getElementById("drawerLinks").innerHTML = links.length ? `<div class="report-links">${links.join("")}</div>` : "";
+      const pptxStatus = document.getElementById("pptxStatus");
+      pptxStatus.style.display = "none";
+      pptxStatus.textContent = "";
+      const pptxBtn = document.getElementById("exportPptxBtn");
+      if (pptxBtn) {
+        pptxBtn.addEventListener("click", () => exportPptxForCompany(row.company_name, pptxBtn, pptxStatus));
+      }
 
       document.getElementById("drawerSparkline").innerHTML = renderSparklineSvg(row.sparkline, row.sparkline_dates, row.currency, retVal === null || retVal >= 0);
       document.getElementById("drawerBrief").innerHTML = renderMarkdown(row.brief_markdown);
+      renderDdSection(row);
       renderReviewChecklist(row);
       document.getElementById("drawerBackdrop").classList.add("open");
     }
+
+    async function exportPptxForCompany(companyName, btn, statusEl) {
+      btn.disabled = true;
+      statusEl.style.display = "block";
+      statusEl.style.color = "#0284c7";
+      statusEl.textContent = "Generating 1-slide PowerPoint Tear Sheet...";
+      try {
+        const resp = await fetch(`/api/export/pptx?company=${encodeURIComponent(companyName)}`);
+        if (!resp.ok) {
+          let errMsg = resp.statusText;
+          try {
+            const errJson = await resp.json();
+            if (errJson.error) errMsg = errJson.error;
+          } catch (_) {}
+          statusEl.style.color = "#b91c1c";
+          statusEl.textContent = `Export failed: ${errMsg}`;
+          return;
+        }
+        const blob = await resp.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        const slug = companyName.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "target";
+        a.href = url;
+        a.download = `${slug}_tear_sheet.pptx`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        statusEl.style.color = "#15803d";
+        statusEl.textContent = `Downloaded ${slug}_tear_sheet.pptx (also saved in output/).`;
+      } catch (err) {
+        statusEl.style.color = "#b91c1c";
+        statusEl.textContent = `Export error: ${err}`;
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    function renderDdSection(row) {
+      const card = document.getElementById("ddCard");
+      if (!IS_LIVE_APP) {
+        card.style.display = "none";
+        return;
+      }
+      card.style.display = "block";
+      const badge = document.getElementById("ddDocBadge");
+      const doc = row.dd_document;
+      if (doc && doc.filename) {
+        badge.className = "pill review-pill-approved";
+        badge.textContent = `📄 ${doc.filename} (${doc.page_count} pages)`;
+      } else {
+        badge.className = "pill review-pill-pending";
+        badge.textContent = "No PDF uploaded";
+      }
+      document.getElementById("ddUploadStatus").textContent = "";
+      document.getElementById("ddAnswerBox").style.display = "none";
+      document.getElementById("ddQuestionInput").value = "";
+      document.getElementById("ddPdfInput").value = "";
+    }
+
+    async function askDdQuestion(questionText) {
+      if (!IS_LIVE_APP || !currentDrawerCompany) return;
+      const q = (questionText || "").trim();
+      if (!q) return;
+      const askBtn = document.getElementById("ddAskBtn");
+      const box = document.getElementById("ddAnswerBox");
+      const bodyEl = document.getElementById("ddAnswerBody");
+      const pill = document.getElementById("ddVerifyPill");
+      const meta = document.getElementById("ddEngineMeta");
+      const excDetails = document.getElementById("ddExcerptsDetails");
+      const excList = document.getElementById("ddExcerptsList");
+
+      askBtn.disabled = true;
+      box.style.display = "block";
+      pill.className = "pill review-pill-progress";
+      pill.textContent = "Analyzing PDF...";
+      meta.textContent = "";
+      bodyEl.innerHTML = "<p>Searching pages and generating cited answer...</p>";
+      excDetails.style.display = "none";
+
+      try {
+        const resp = await fetch("/api/dd/ask", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ company: currentDrawerCompany, question: q }),
+        });
+        const json = await resp.json();
+        if (!resp.ok || json.error) {
+          pill.className = "pill pill-review";
+          pill.textContent = "Action Required";
+          bodyEl.innerHTML = `<p style="color:#b91c1c;">${escapeHtml(json.error || resp.statusText)}</p>`;
+          return;
+        }
+        if (json.verified) {
+          pill.className = "pill review-pill-approved";
+          pill.textContent = `✓ Page Citations Verified (${(json.cited_pages || []).length} cited)`;
+        } else {
+          pill.className = "pill review-pill-progress";
+          pill.textContent = (json.invalid_pages && json.invalid_pages.length)
+            ? `Review Needed (unverified: p. ${json.invalid_pages.join(", ")})`
+            : "Review Needed (no page citations)";
+        }
+        meta.textContent = `${json.engine || ""} • Retrieved pages: ${(json.retrieved_pages || []).join(", ")}`;
+        bodyEl.innerHTML = renderMarkdown(json.answer || "");
+
+        const excerpts = json.excerpts || [];
+        if (excerpts.length) {
+          excList.innerHTML = excerpts.map(ex => `
+            <div class="dd-excerpt-item"><strong>Page ${ex.page}:</strong> ${escapeHtml(ex.snippet || "")}</div>
+          `).join("");
+          excDetails.style.display = "block";
+        }
+      } catch (err) {
+        pill.className = "pill pill-review";
+        pill.textContent = "Error";
+        bodyEl.innerHTML = `<p style="color:#b91c1c;">Request failed: ${escapeHtml(String(err))}</p>`;
+      } finally {
+        askBtn.disabled = false;
+      }
+    }
+
+    document.getElementById("ddPdfInput").addEventListener("change", e => {
+      const file = e.target.files && e.target.files[0];
+      if (!file || !currentDrawerCompany) return;
+      const statusEl = document.getElementById("ddUploadStatus");
+      statusEl.style.color = "#0284c7";
+      statusEl.textContent = `Uploading & extracting text from ${file.name}...`;
+      const reader = new FileReader();
+      reader.onload = async () => {
+        try {
+          const dataUrl = String(reader.result || "");
+          const b64 = dataUrl.includes(",") ? dataUrl.split(",", 2)[1] : dataUrl;
+          const resp = await fetch("/api/dd/upload", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              company: currentDrawerCompany,
+              filename: file.name,
+              pdf_base64: b64,
+            }),
+          });
+          const json = await resp.json();
+          if (!resp.ok || json.error) {
+            statusEl.style.color = "#b91c1c";
+            statusEl.textContent = `Upload failed: ${json.error || resp.statusText}`;
+            return;
+          }
+          DATA = json.items || DATA;
+          const doc = json.dd_document;
+          const badge = document.getElementById("ddDocBadge");
+          badge.className = "pill review-pill-approved";
+          badge.textContent = `📄 ${doc.filename} (${doc.page_count} pages)`;
+          statusEl.style.color = "#15803d";
+          statusEl.textContent = `Indexed ${doc.text_pages} text page(s). Ready for questions!`;
+        } catch (err) {
+          statusEl.style.color = "#b91c1c";
+          statusEl.textContent = `Upload error: ${err}`;
+        }
+      };
+      reader.readAsDataURL(file);
+    });
+
+    document.querySelectorAll("#ddQuickChips .dd-chip").forEach(chip => {
+      chip.addEventListener("click", () => {
+        const q = chip.dataset.q || chip.textContent;
+        document.getElementById("ddQuestionInput").value = q;
+        askDdQuestion(q);
+      });
+    });
+
+    document.getElementById("ddAskBtn").addEventListener("click", () => {
+      askDdQuestion(document.getElementById("ddQuestionInput").value);
+    });
+
+    document.getElementById("ddQuestionInput").addEventListener("keydown", e => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        askDdQuestion(e.target.value);
+      }
+    });
 
     const REVIEW_PROMPTS = [
       "Cross-check financial figures & ownership against primary filings (Annual Report / Q-reports).",
