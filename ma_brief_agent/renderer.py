@@ -131,7 +131,15 @@ def write_html_dashboard(
         item["week52_high"] = extra.get("week52_high")
         item["week52_low"] = extra.get("week52_low")
         item["exchange"] = extra.get("exchange")
+        item["market_cap"] = extra.get("market_cap")
+        item["revenue"] = extra.get("revenue")
+        item["ebitda"] = extra.get("ebitda")
+        item["ebitda_margin_pct"] = extra.get("ebitda_margin_pct")
+        item["ev_to_ebitda"] = extra.get("ev_to_ebitda")
         item["sparkline"] = extra.get("sparkline") or []
+        item["sparkline_dates"] = extra.get("sparkline_dates") or []
+        item["latest_report_title"] = extra.get("latest_report_title")
+        item["latest_report_url"] = extra.get("latest_report_url")
         payload.append(item)
 
     html = render_dashboard_html(payload, live_app=False, gemini_active=False)
@@ -347,16 +355,47 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
       display: grid;
       grid-template-columns: repeat(3, 1fr);
       gap: 10px;
-      margin-bottom: 16px;
+      margin-bottom: 14px;
     }
     .metric-box {
       background: #f8fafc;
       border: 1px solid var(--border);
       border-radius: 10px;
-      padding: 12px 14px;
+      padding: 10px 12px;
     }
-    .metric-box .mlabel { font-size: 11px; text-transform: uppercase; color: var(--muted); font-weight: 600; }
-    .metric-box .mval { font-size: 18px; font-weight: 700; color: var(--navy); margin-top: 3px; }
+    .metric-box .mlabel { font-size: 10.5px; text-transform: uppercase; color: var(--muted); font-weight: 600; letter-spacing: 0.4px; }
+    .metric-box .mval { font-size: 16px; font-weight: 700; color: var(--navy); margin-top: 3px; }
+    .report-links {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+    }
+    .report-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 13px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      font-weight: 600;
+      text-decoration: none;
+      background: #eff6ff;
+      color: #0369a1;
+      border: 1px solid #bae6fd;
+      transition: all 0.15s;
+    }
+    .report-btn:hover { background: #e0f2fe; border-color: #0284c7; }
+    .sugg-market {
+      display: inline-block;
+      background: #f1f5f9;
+      color: #334155;
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      margin-right: 6px;
+    }
     .spark-card {
       background: #f8fafc;
       border: 1px solid var(--border);
@@ -622,6 +661,7 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
         <button class="close-btn" id="closeDrawer">Close</button>
       </div>
       <div id="drawerMetrics"></div>
+      <div id="drawerLinks"></div>
       <div id="drawerSparkline"></div>
       <div class="brief-body" id="drawerBrief"></div>
       <div class="checklist">
@@ -705,7 +745,7 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
         div.innerHTML = `
           <div>
             <div class="sugg-name">${escapeHtml(item.company)}</div>
-            <div class="sugg-sub">${escapeHtml(item.sector || "Public Equity")}${item.exchange ? " • " + escapeHtml(item.exchange) : ""}</div>
+            <div class="sugg-sub"><span class="sugg-market">${escapeHtml(item.exchange || "Public Exchange")}</span>${escapeHtml(item.sector || "Public Equity")}</div>
           </div>
           <span class="sugg-ticker">${escapeHtml(item.ticker)}</span>
         `;
@@ -858,24 +898,45 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
       return html;
     }
 
-    function renderSparklineSvg(points, isPos) {
+    function renderSparklineSvg(points, dates, currency, isPos) {
       if (!points || points.length < 2) return "";
-      const w = 600, h = 72, pad = 6;
+      const w = 620, h = 132;
+      const padL = 56, padR = 14, padT = 14, padB = 26;
+      const plotW = w - padL - padR;
+      const plotH = h - padT - padB;
       const min = Math.min(...points), max = Math.max(...points);
+      const mid = (min + max) / 2;
       const span = max - min || 1;
       const coords = points.map((v, i) => {
-        const x = pad + (i / (points.length - 1)) * (w - pad * 2);
-        const y = h - pad - ((v - min) / span) * (h - pad * 2);
+        const x = padL + (i / (points.length - 1)) * plotW;
+        const y = padT + plotH - ((v - min) / span) * plotH;
         return `${x.toFixed(1)},${y.toFixed(1)}`;
       }).join(" ");
       const stroke = isPos ? "#15803d" : "#b91c1c";
+      const dList = dates && dates.length === points.length ? dates : [];
+      const dStart = dList.length ? dList[0] : "Start";
+      const dMid = dList.length ? dList[Math.floor(dList.length / 2)] : "";
+      const dEnd = dList.length ? dList[dList.length - 1] : "Latest";
+      const ccy = currency ? ` ${currency}` : "";
+      const yTop = padT, yMid = padT + plotH / 2, yBot = padT + plotH;
+
       return `
         <div class="spark-card">
           <div class="spark-header">
-            <span>Share Price Trend (Recent Weekly Closes)</span>
-            <span>Low: ${min.toFixed(1)} &bull; High: ${max.toFixed(1)}</span>
+            <span>Share Price Trend (Weekly Closes${ccy ? " in" + ccy : ""})</span>
+            <span>Low: ${min.toFixed(1)}${ccy} &bull; High: ${max.toFixed(1)}${ccy}</span>
           </div>
-          <svg viewBox="0 0 ${w} ${h}" style="width:100%;height:72px;display:block;">
+          <svg viewBox="0 0 ${w} ${h}" style="width:100%;height:132px;display:block;">
+            <line x1="${padL}" y1="${yTop}" x2="${w - padR}" y2="${yTop}" stroke="#e2e8f0" stroke-dasharray="3 3" />
+            <line x1="${padL}" y1="${yMid}" x2="${w - padR}" y2="${yMid}" stroke="#e2e8f0" stroke-dasharray="3 3" />
+            <line x1="${padL}" y1="${yBot}" x2="${w - padR}" y2="${yBot}" stroke="#cbd5e1" />
+            <line x1="${padL}" y1="${yTop}" x2="${padL}" y2="${yBot}" stroke="#cbd5e1" />
+            <text x="${padL - 8}" y="${yTop + 4}" text-anchor="end" font-size="10.5" fill="#64748b">${max.toFixed(1)}</text>
+            <text x="${padL - 8}" y="${yMid + 4}" text-anchor="end" font-size="10.5" fill="#64748b">${mid.toFixed(1)}</text>
+            <text x="${padL - 8}" y="${yBot + 4}" text-anchor="end" font-size="10.5" fill="#64748b">${min.toFixed(1)}</text>
+            <text x="${padL}" y="${h - 6}" text-anchor="start" font-size="10.5" fill="#64748b">${escapeHtml(dStart)}</text>
+            <text x="${padL + plotW / 2}" y="${h - 6}" text-anchor="middle" font-size="10.5" fill="#64748b">${escapeHtml(dMid)}</text>
+            <text x="${w - padR}" y="${h - 6}" text-anchor="end" font-size="10.5" fill="#64748b">${escapeHtml(dEnd)}</text>
             <polyline fill="none" stroke="${stroke}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" points="${coords}" />
           </svg>
         </div>
@@ -885,24 +946,38 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
     function openDrawer(row) {
       document.getElementById("drawerTitle").textContent = row.company_name;
       document.getElementById("drawerMeta").textContent =
-        `${row.ticker || "Private"} • ${row.sector || "N/A"} • Status: ${row.verification_status} • ${row.engine}`;
+        `${row.ticker || "Private"}${row.exchange ? " • " + row.exchange : ""} • ${row.sector || "N/A"} • Status: ${row.verification_status}`;
 
       const retVal = row.return_1y_pct !== "" && row.return_1y_pct != null ? parseFloat(row.return_1y_pct) : null;
       const retClass = retVal != null ? (retVal >= 0 ? "ret-pos" : "ret-neg") : "";
       const retText = retVal != null ? `${retVal >= 0 ? "+" : ""}${retVal.toFixed(1)}%` : "N/A";
       const priceText = row.price ? `${row.price} ${row.currency || ""}` : "Private / N/A";
-      const rangeText = (row.week52_low != null && row.week52_high != null)
-        ? `${row.week52_low} – ${row.week52_high} ${row.currency || ""}`
+      const ebitdaText = row.ebitda
+        ? `${row.ebitda}${row.ebitda_margin_pct != null ? " (" + row.ebitda_margin_pct + "%)" : ""}`
         : "N/A";
+      const evText = row.ev_to_ebitda != null ? `${row.ev_to_ebitda}x` : "N/A";
 
       document.getElementById("drawerMetrics").innerHTML = `
         <div class="metrics-strip">
           <div class="metric-box"><div class="mlabel">Share Price</div><div class="mval">${priceText}</div></div>
           <div class="metric-box"><div class="mlabel">1Y Return</div><div class="mval ${retClass}">${retText}</div></div>
-          <div class="metric-box"><div class="mlabel">52-Week Range</div><div class="mval" style="font-size:15px;">${rangeText}</div></div>
+          <div class="metric-box"><div class="mlabel">Market Cap</div><div class="mval">${row.market_cap || "N/A"}</div></div>
+          <div class="metric-box"><div class="mlabel">TTM Revenue</div><div class="mval">${row.revenue || "N/A"}</div></div>
+          <div class="metric-box"><div class="mlabel">TTM EBITDA</div><div class="mval" style="font-size:14.5px;">${ebitdaText}</div></div>
+          <div class="metric-box"><div class="mlabel">EV / EBITDA</div><div class="mval">${evText}</div></div>
         </div>
       `;
-      document.getElementById("drawerSparkline").innerHTML = renderSparklineSvg(row.sparkline, retVal === null || retVal >= 0);
+
+      const links = [];
+      if (row.latest_report_url) {
+        links.push(`<a class="report-btn" href="${row.latest_report_url}" target="_blank" rel="noopener">📄 Latest Report: ${escapeHtml((row.latest_report_title || "Open Report").slice(0, 52))} ↗</a>`);
+      }
+      if (row.ticker) {
+        links.push(`<a class="report-btn" href="https://finance.yahoo.com/quote/${encodeURIComponent(row.ticker)}/financials" target="_blank" rel="noopener">📊 Financials (Yahoo) ↗</a>`);
+      }
+      document.getElementById("drawerLinks").innerHTML = links.length ? `<div class="report-links">${links.join("")}</div>` : "";
+
+      document.getElementById("drawerSparkline").innerHTML = renderSparklineSvg(row.sparkline, row.sparkline_dates, row.currency, retVal === null || retVal >= 0);
       document.getElementById("drawerBrief").innerHTML = renderMarkdown(row.brief_markdown);
       document.querySelectorAll(".checklist input").forEach(cb => cb.checked = false);
       document.getElementById("drawerBackdrop").classList.add("open");

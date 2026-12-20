@@ -56,7 +56,15 @@ def process_target(
         "week52_high": fin.week52_high if fin else None,
         "week52_low": fin.week52_low if fin else None,
         "exchange": fin.exchange if fin else None,
+        "market_cap": fin.market_cap if fin else None,
+        "revenue": fin.revenue if fin else None,
+        "ebitda": fin.ebitda if fin else None,
+        "ebitda_margin_pct": fin.ebitda_margin_pct if fin else None,
+        "ev_to_ebitda": fin.ev_to_ebitda if fin else None,
         "sparkline": fin.sparkline if fin else [],
+        "sparkline_dates": fin.sparkline_dates if fin else [],
+        "latest_report_title": dossier.latest_report_title,
+        "latest_report_url": dossier.latest_report_url,
     }
     return row, final_md, extra
 

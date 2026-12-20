@@ -74,7 +74,15 @@ def _save_state() -> None:
             "week52_high": item.get("week52_high"),
             "week52_low": item.get("week52_low"),
             "exchange": item.get("exchange"),
+            "market_cap": item.get("market_cap"),
+            "revenue": item.get("revenue"),
+            "ebitda": item.get("ebitda"),
+            "ebitda_margin_pct": item.get("ebitda_margin_pct"),
+            "ev_to_ebitda": item.get("ev_to_ebitda"),
             "sparkline": item.get("sparkline") or [],
+            "sparkline_dates": item.get("sparkline_dates") or [],
+            "latest_report_title": item.get("latest_report_title"),
+            "latest_report_url": item.get("latest_report_url"),
         }
 
     write_pipeline_summary_csv(OUTPUT_DIR, rows)
