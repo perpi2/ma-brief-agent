@@ -4,7 +4,7 @@ import csv
 import json
 import re
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from .models import CompanyDossier, VerificationReport
 
@@ -26,6 +26,10 @@ def render_markdown_brief(
         meta_parts.append(f"**Ticker:** `{dossier.ticker}`")
     if dossier.sector:
         meta_parts.append(f"**Sector:** {dossier.sector}")
+    if dossier.financials:
+        f = dossier.financials
+        ret = f" ({f.return_1y_pct:+.1f}% 1Y)" if f.return_1y_pct is not None else ""
+        meta_parts.append(f"**Price:** {f.price} {f.currency}{ret}")
 
     status_badge = "PASS" if verification.passed else "NEEDS REVIEW"
     warning_lines = (
@@ -54,7 +58,7 @@ def render_markdown_brief(
         + f"- **Citations Used:** {verification.cited_indices or 'None'}\n"
         + f"{warning_lines}\n\n"
         + "### Mandatory Human Review Checklist (Before Executive / Board Distribution)\n"
-        + "- [ ] Cross-check financial figures and ownership structure against primary filings (10-K / Annual Report).\n"
+        + "- [ ] Cross-check financial figures and ownership structure against primary filings (Annual Report / Q-reports).\n"
         + "- [ ] Confirm strategic overlap with relevant Business Area leaders.\n"
         + "- [ ] Verify that all linked sources are current and authoritative.\n\n"
         + "## Retrieved Sources\n"
@@ -76,6 +80,9 @@ def write_pipeline_summary_csv(output_dir: Path, rows: List[Dict[str, str]]) -> 
         "company_name",
         "ticker",
         "sector",
+        "price",
+        "currency",
+        "return_1y_pct",
         "sources_found",
         "citations_used",
         "verification_status",
@@ -83,7 +90,7 @@ def write_pipeline_summary_csv(output_dir: Path, rows: List[Dict[str, str]]) -> 
         "brief_path",
     ]
     with path.open("w", newline="", encoding="utf-8") as fh:
-        writer = csv.DictWriter(fh, fieldnames=fieldnames)
+        writer = csv.DictWriter(fh, fieldnames=fieldnames, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)
     return path
@@ -93,17 +100,25 @@ def write_html_dashboard(
     output_dir: Path,
     rows: List[Dict[str, str]],
     briefs_by_company: Optional[Dict[str, str]] = None,
+    extras_by_company: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> Path:
     """Generate a self-contained interactive executive HTML dashboard for the M&A pipeline."""
     output_dir.mkdir(parents=True, exist_ok=True)
     path = output_dir / "dashboard.html"
     payload = []
     briefs = briefs_by_company or {}
+    extras = extras_by_company or {}
     for row in rows:
-        item = dict(row)
+        name = row.get("company_name", "")
+        item: Dict[str, Any] = dict(row)
         item["sources_found"] = int(row.get("sources_found") or 0)
         item["citations_used"] = int(row.get("citations_used") or 0)
-        item["brief_markdown"] = briefs.get(row.get("company_name", ""), "")
+        item["brief_markdown"] = briefs.get(name, "")
+        extra = extras.get(name, {})
+        item["week52_high"] = extra.get("week52_high")
+        item["week52_low"] = extra.get("week52_low")
+        item["exchange"] = extra.get("exchange")
+        item["sparkline"] = extra.get("sparkline") or []
         payload.append(item)
 
     data_json = json.dumps(payload, ensure_ascii=False)
@@ -120,46 +135,49 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
   <title>M&amp;A Target Screening Dashboard</title>
   <style>
     :root {
-      --bg: #f4f6f9;
+      --bg: #f3f6fa;
       --card: #ffffff;
-      --navy: #0f2537;
-      --accent: #0077b6;
-      --accent-soft: #e0f2fe;
+      --navy: #0b1f33;
+      --navy-soft: #16324f;
+      --accent: #0284c7;
       --pass: #15803d;
       --pass-bg: #dcfce7;
       --review: #b91c1c;
       --review-bg: #fee2e2;
-      --text: #1e293b;
+      --text: #0f172a;
       --muted: #64748b;
       --border: #e2e8f0;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       background: var(--bg);
       color: var(--text);
-      line-height: 1.5;
+      line-height: 1.55;
     }
     header {
-      background: var(--navy);
+      background: linear-gradient(135deg, var(--navy) 0%, var(--navy-soft) 100%);
       color: #fff;
-      padding: 20px 32px;
+      padding: 22px 32px;
       display: flex;
       justify-content: space-between;
       align-items: center;
       flex-wrap: wrap;
       gap: 12px;
+      box-shadow: 0 2px 10px rgba(11, 31, 51, 0.15);
     }
-    header h1 { font-size: 20px; font-weight: 600; letter-spacing: 0.2px; }
-    header p { font-size: 13px; color: #cbd5e1; margin-top: 2px; }
+    header h1 { font-size: 21px; font-weight: 700; letter-spacing: -0.2px; }
+    header p { font-size: 13px; color: #cbd5e1; margin-top: 3px; }
     .badge-header {
       background: rgba(255,255,255,0.12);
-      padding: 6px 12px;
-      border-radius: 6px;
+      border: 1px solid rgba(255,255,255,0.18);
+      padding: 6px 14px;
+      border-radius: 999px;
       font-size: 12px;
-      color: #e2e8f0;
+      color: #f1f5f9;
+      font-weight: 500;
     }
-    main { max-width: 1280px; margin: 24px auto; padding: 0 24px 48px; }
+    main { max-width: 1320px; margin: 24px auto; padding: 0 24px 56px; }
     .controls {
       display: flex;
       gap: 12px;
@@ -172,66 +190,67 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
       border: 1px solid var(--border);
       background: var(--card);
       color: var(--text);
-      padding: 7px 14px;
-      border-radius: 6px;
+      padding: 8px 15px;
+      border-radius: 8px;
       font-size: 13px;
       font-weight: 500;
       cursor: pointer;
       transition: all 0.15s;
     }
-    .filter-btn:hover { border-color: var(--accent); }
+    .filter-btn:hover { border-color: var(--accent); color: var(--accent); }
     .filter-btn.active { background: var(--navy); color: #fff; border-color: var(--navy); }
     select {
       border: 1px solid var(--border);
       background: var(--card);
       color: var(--text);
-      padding: 7px 12px;
-      border-radius: 6px;
+      padding: 8px 12px;
+      border-radius: 8px;
       font-size: 13px;
-      min-width: 240px;
+      min-width: 260px;
     }
     .kpis {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
       gap: 16px;
       margin-bottom: 20px;
     }
     .kpi-card {
       background: var(--card);
       border: 1px solid var(--border);
-      border-radius: 10px;
+      border-radius: 12px;
       padding: 18px 20px;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
     }
-    .kpi-label { font-size: 12px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); }
+    .kpi-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.7px; color: var(--muted); font-weight: 600; }
     .kpi-value { font-size: 28px; font-weight: 700; margin-top: 6px; color: var(--navy); }
     .kpi-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
     .grid-2 {
       display: grid;
-      grid-template-columns: 1fr 1.6fr;
+      grid-template-columns: 1fr 1.65fr;
       gap: 16px;
       margin-bottom: 20px;
     }
-    @media (max-width: 900px) { .grid-2 { grid-template-columns: 1fr; } }
+    @media (max-width: 920px) { .grid-2 { grid-template-columns: 1fr; } }
     .card {
       background: var(--card);
       border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 20px;
+      border-radius: 12px;
+      padding: 20px 22px;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
     }
     .card h2 { font-size: 15px; font-weight: 600; margin-bottom: 14px; color: var(--navy); }
-    .donut-wrap { display: flex; align-items: center; gap: 24px; justify-content: center; padding: 8px 0; }
+    .donut-wrap { display: flex; align-items: center; gap: 24px; justify-content: center; padding: 10px 0; }
     .donut {
-      width: 148px;
-      height: 148px;
+      width: 152px;
+      height: 152px;
       border-radius: 50%;
-      position: relative;
       display: flex;
       align-items: center;
       justify-content: center;
     }
     .donut-hole {
-      width: 92px;
-      height: 92px;
+      width: 96px;
+      height: 96px;
       border-radius: 50%;
       background: var(--card);
       display: flex;
@@ -239,18 +258,18 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
       align-items: center;
       justify-content: center;
       font-weight: 700;
-      font-size: 20px;
+      font-size: 21px;
       color: var(--navy);
     }
-    .donut-hole span { font-size: 11px; font-weight: 500; color: var(--muted); }
+    .donut-hole span { font-size: 11px; font-weight: 600; color: var(--muted); }
     .legend { display: flex; flex-direction: column; gap: 10px; font-size: 13px; }
     .legend-item { display: flex; align-items: center; gap: 8px; }
     .dot { width: 10px; height: 10px; border-radius: 50%; }
-    .bar-row { margin-bottom: 12px; }
+    .bar-row { margin-bottom: 13px; }
     .bar-header { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 4px; }
-    .bar-track { background: #f1f5f9; border-radius: 4px; height: 10px; overflow: hidden; margin-bottom: 3px; }
-    .bar-fill-src { background: #38bdf8; height: 100%; border-radius: 4px; }
-    .bar-fill-cit { background: #0f4c81; height: 100%; border-radius: 4px; }
+    .bar-track { background: #f1f5f9; border-radius: 5px; height: 9px; overflow: hidden; margin-bottom: 3px; }
+    .bar-fill-src { background: #38bdf8; height: 100%; border-radius: 5px; }
+    .bar-fill-cit { background: #0f4c81; height: 100%; border-radius: 5px; }
     .bar-legend { display: flex; gap: 16px; font-size: 12px; color: var(--muted); margin-bottom: 12px; }
     table { width: 100%; border-collapse: collapse; font-size: 13px; }
     th {
@@ -258,26 +277,29 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
       padding: 10px 12px;
       border-bottom: 2px solid var(--border);
       color: var(--muted);
-      font-size: 12px;
+      font-size: 11px;
       text-transform: uppercase;
-      letter-spacing: 0.4px;
+      letter-spacing: 0.5px;
     }
-    td { padding: 11px 12px; border-bottom: 1px solid var(--border); }
+    td { padding: 12px; border-bottom: 1px solid var(--border); }
     tbody tr { cursor: pointer; transition: background 0.12s; }
     tbody tr:hover { background: #f8fafc; }
     .pill {
       display: inline-block;
-      padding: 3px 9px;
+      padding: 3px 10px;
       border-radius: 999px;
       font-size: 11px;
       font-weight: 600;
     }
     .pill-pass { background: var(--pass-bg); color: var(--pass); }
     .pill-review { background: var(--review-bg); color: var(--review); }
+    .ret-pos { color: var(--pass); font-weight: 600; }
+    .ret-neg { color: var(--review); font-weight: 600; }
     .drawer-backdrop {
       position: fixed;
       inset: 0;
-      background: rgba(15, 37, 55, 0.45);
+      background: rgba(11, 31, 51, 0.5);
+      backdrop-filter: blur(2px);
       display: none;
       justify-content: flex-end;
       z-index: 50;
@@ -285,46 +307,87 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
     .drawer-backdrop.open { display: flex; }
     .drawer {
       background: #fff;
-      width: min(620px, 94vw);
+      width: min(700px, 95vw);
       height: 100%;
-      padding: 24px 28px;
+      padding: 26px 30px;
       overflow-y: auto;
-      box-shadow: -8px 0 28px rgba(0,0,0,0.15);
+      box-shadow: -10px 0 32px rgba(0,0,0,0.18);
     }
     .drawer-top {
       display: flex;
       justify-content: space-between;
       align-items: flex-start;
       border-bottom: 1px solid var(--border);
-      padding-bottom: 14px;
-      margin-bottom: 16px;
+      padding-bottom: 16px;
+      margin-bottom: 18px;
     }
     .close-btn {
-      background: none;
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 5px 10px;
-      cursor: pointer;
-      font-size: 13px;
-    }
-    .brief-pre {
-      white-space: pre-wrap;
-      font-family: inherit;
-      font-size: 13.5px;
-      line-height: 1.6;
-      color: var(--text);
       background: #f8fafc;
       border: 1px solid var(--border);
       border-radius: 8px;
-      padding: 16px;
+      padding: 6px 12px;
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 500;
+    }
+    .close-btn:hover { background: #e2e8f0; }
+    .metrics-strip {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
       margin-bottom: 16px;
+    }
+    .metric-box {
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .metric-box .mlabel { font-size: 11px; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+    .metric-box .mval { font-size: 18px; font-weight: 700; color: var(--navy); margin-top: 3px; }
+    .spark-card {
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 16px;
+      margin-bottom: 18px;
+    }
+    .spark-header { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+    .brief-body { font-size: 14px; color: var(--text); line-height: 1.65; }
+    .brief-body h2 {
+      font-size: 15px;
+      color: var(--navy);
+      margin: 20px 0 8px;
+      padding-bottom: 5px;
+      border-bottom: 1px solid var(--border);
+    }
+    .brief-body h3 { font-size: 14px; color: var(--navy); margin: 14px 0 6px; }
+    .brief-body p { margin-bottom: 10px; }
+    .brief-body ul { margin: 6px 0 12px 20px; }
+    .brief-body li { margin-bottom: 6px; }
+    .brief-body a { color: var(--accent); text-decoration: none; font-weight: 500; }
+    .brief-body a:hover { text-decoration: underline; }
+    .src-badge {
+      display: inline-block;
+      background: #e0f2fe;
+      color: #0369a1;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 4px;
+      margin-left: 2px;
+    }
+    .checklist {
+      margin-top: 20px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
     }
     .checklist label {
       display: flex;
-      gap: 8px;
+      gap: 9px;
       align-items: flex-start;
       font-size: 13px;
-      margin-bottom: 8px;
+      margin-bottom: 9px;
       cursor: pointer;
     }
   </style>
@@ -333,9 +396,9 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
   <header>
     <div>
       <h1>M&amp;A Target Screening &amp; Intelligence Dashboard</h1>
-      <p>Automated API Collection &bull; Source-Grounded Synthesis &bull; Citation Verification Gate</p>
+      <p>Live Market Metrics &bull; Automated API Collection &bull; Source-Grounded Synthesis &bull; Citation Verification</p>
     </div>
-    <div class="badge-header">ma-brief-agent &bull; Executive Preview</div>
+    <div class="badge-header">ma-brief-agent &bull; Executive View</div>
   </header>
 
   <main>
@@ -354,22 +417,22 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
       <div class="kpi-card">
         <div class="kpi-label">Targets Screened</div>
         <div class="kpi-value" id="kpiTotal">0</div>
-        <div class="kpi-sub">Active companies in current view</div>
+        <div class="kpi-sub">Public &amp; private companies in view</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Verified Ready (PASS)</div>
         <div class="kpi-value" id="kpiPass" style="color: var(--pass);">0</div>
-        <div class="kpi-sub" id="kpiPassPct">0% passed automated citation check</div>
+        <div class="kpi-sub" id="kpiPassPct">0% passed citation verification</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Avg. 1Y Share Return</div>
+        <div class="kpi-value" id="kpiAvgRet">—</div>
+        <div class="kpi-sub">Across targets with live market data</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Avg. Sources / Target</div>
         <div class="kpi-value" id="kpiAvgSources">0.0</div>
-        <div class="kpi-sub">External API sources retrieved</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">Avg. Citations Used</div>
-        <div class="kpi-value" id="kpiAvgCit">0.0</div>
-        <div class="kpi-sub">Grounded claims verified by verifier.py</div>
+        <div class="kpi-sub">Market, Wikipedia &amp; news sources</div>
       </div>
     </div>
 
@@ -395,16 +458,17 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
     </div>
 
     <div class="card">
-      <h2>M&amp;A Pipeline Overview <span style="font-weight:400;font-size:12px;color:var(--muted);">(Click any row to inspect brief &amp; review checklist)</span></h2>
+      <h2>M&amp;A Pipeline Overview <span style="font-weight:400;font-size:12px;color:var(--muted);">(Click any company for formatted brief, chart &amp; review checklist)</span></h2>
       <table>
         <thead>
           <tr>
             <th>Company</th>
             <th>Ticker</th>
             <th>Sector</th>
+            <th>Price</th>
+            <th>1Y Return</th>
             <th>Status</th>
             <th>Sources</th>
-            <th>Citations</th>
             <th>Engine</th>
           </tr>
         </thead>
@@ -417,15 +481,17 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
     <div class="drawer">
       <div class="drawer-top">
         <div>
-          <h2 id="drawerTitle" style="font-size:18px;color:var(--navy);"></h2>
+          <h2 id="drawerTitle" style="font-size:20px;color:var(--navy);"></h2>
           <p id="drawerMeta" style="font-size:12px;color:var(--muted);margin-top:3px;"></p>
         </div>
         <button class="close-btn" id="closeDrawer">Close</button>
       </div>
-      <div class="brief-pre" id="drawerBrief"></div>
+      <div id="drawerMetrics"></div>
+      <div id="drawerSparkline"></div>
+      <div class="brief-body" id="drawerBrief"></div>
       <div class="checklist">
         <h3 style="font-size:14px;color:var(--navy);margin-bottom:10px;">Mandatory Human Review Checklist</h3>
-        <label><input type="checkbox" /> Cross-check financial figures &amp; ownership against primary filings (10-K / Annual Report).</label>
+        <label><input type="checkbox" /> Cross-check financial figures &amp; ownership against primary filings (Annual Report / Q-reports).</label>
         <label><input type="checkbox" /> Confirm strategic overlap with relevant Business Area leaders.</label>
         <label><input type="checkbox" /> Verify all cited external URLs are current and authoritative.</label>
       </div>
@@ -453,18 +519,100 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
         render();
       });
     });
+    sectorSelect.addEventListener("change", () => { activeSector = sectorSelect.value; render(); });
 
-    sectorSelect.addEventListener("change", () => {
-      activeSector = sectorSelect.value;
-      render();
-    });
+    function escapeHtml(str) {
+      return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+
+    function formatInline(text) {
+      let s = escapeHtml(text);
+      s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+      s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+      s = s.replace(/`([^`]+)`/g, '<code style="background:#f1f5f9;padding:1px 5px;border-radius:4px;font-size:12px;">$1</code>');
+      s = s.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+      s = s.replace(/\[Source\s+(\d+)\]/g, '<span class="src-badge">Source $1</span>');
+      return s;
+    }
+
+    function renderMarkdown(md) {
+      const lines = (md || "").split(/\r?\n/);
+      let html = "";
+      let inList = false;
+      for (const raw of lines) {
+        const line = raw.trim();
+        if (!line || line === "---" || line.startsWith("# M&A Target Screening Brief:") || line.startsWith("**Generated:**")) {
+          if (inList) { html += "</ul>"; inList = false; }
+          continue;
+        }
+        if (line.startsWith("### Mandatory Human Review Checklist") || line.startsWith("- [ ]")) {
+          if (inList) { html += "</ul>"; inList = false; }
+          continue;
+        }
+        if (line.startsWith("## ")) {
+          if (inList) { html += "</ul>"; inList = false; }
+          html += `<h2>${formatInline(line.slice(3))}</h2>`;
+        } else if (line.startsWith("### ")) {
+          if (inList) { html += "</ul>"; inList = false; }
+          html += `<h3>${formatInline(line.slice(4))}</h3>`;
+        } else if (line.startsWith("- ")) {
+          if (!inList) { html += "<ul>"; inList = true; }
+          html += `<li>${formatInline(line.slice(2))}</li>`;
+        } else {
+          if (inList) { html += "</ul>"; inList = false; }
+          html += `<p>${formatInline(line)}</p>`;
+        }
+      }
+      if (inList) html += "</ul>";
+      return html;
+    }
+
+    function renderSparklineSvg(points, isPos) {
+      if (!points || points.length < 2) return "";
+      const w = 600, h = 72, pad = 6;
+      const min = Math.min(...points), max = Math.max(...points);
+      const span = max - min || 1;
+      const coords = points.map((v, i) => {
+        const x = pad + (i / (points.length - 1)) * (w - pad * 2);
+        const y = h - pad - ((v - min) / span) * (h - pad * 2);
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      }).join(" ");
+      const stroke = isPos ? "#15803d" : "#b91c1c";
+      return `
+        <div class="spark-card">
+          <div class="spark-header">
+            <span>Share Price Trend (Recent Weekly Closes)</span>
+            <span>Low: ${min.toFixed(1)} &bull; High: ${max.toFixed(1)}</span>
+          </div>
+          <svg viewBox="0 0 ${w} ${h}" style="width:100%;height:72px;display:block;">
+            <polyline fill="none" stroke="${stroke}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round" points="${coords}" />
+          </svg>
+        </div>
+      `;
+    }
 
     function openDrawer(row) {
       document.getElementById("drawerTitle").textContent = row.company_name;
       document.getElementById("drawerMeta").textContent =
-        `${row.ticker || "Private"} • ${row.sector || "N/A"} • Status: ${row.verification_status} • ${row.brief_path}`;
-      document.getElementById("drawerBrief").textContent =
-        row.brief_markdown || `Brief file path: ${row.brief_path}\n\nRun the pipeline for ${row.company_name} to view the full generated brief here.`;
+        `${row.ticker || "Private"} • ${row.sector || "N/A"} • Status: ${row.verification_status} • ${row.engine}`;
+
+      const retVal = row.return_1y_pct !== "" && row.return_1y_pct != null ? parseFloat(row.return_1y_pct) : null;
+      const retClass = retVal != null ? (retVal >= 0 ? "ret-pos" : "ret-neg") : "";
+      const retText = retVal != null ? `${retVal >= 0 ? "+" : ""}${retVal.toFixed(1)}%` : "N/A";
+      const priceText = row.price ? `${row.price} ${row.currency || ""}` : "Private / N/A";
+      const rangeText = (row.week52_low != null && row.week52_high != null)
+        ? `${row.week52_low} – ${row.week52_high} ${row.currency || ""}`
+        : "N/A";
+
+      document.getElementById("drawerMetrics").innerHTML = `
+        <div class="metrics-strip">
+          <div class="metric-box"><div class="mlabel">Share Price</div><div class="mval">${priceText}</div></div>
+          <div class="metric-box"><div class="mlabel">1Y Return</div><div class="mval ${retClass}">${retText}</div></div>
+          <div class="metric-box"><div class="mlabel">52-Week Range</div><div class="mval" style="font-size:15px;">${rangeText}</div></div>
+        </div>
+      `;
+      document.getElementById("drawerSparkline").innerHTML = renderSparklineSvg(row.sparkline, retVal === null || retVal >= 0);
+      document.getElementById("drawerBrief").innerHTML = renderMarkdown(row.brief_markdown);
       document.querySelectorAll(".checklist input").forEach(cb => cb.checked = false);
       document.getElementById("drawerBackdrop").classList.add("open");
     }
@@ -487,13 +635,24 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
       const reviewCount = total - passCount;
       const passPct = total ? Math.round((passCount / total) * 100) : 0;
       const avgSrc = total ? (rows.reduce((s, r) => s + r.sources_found, 0) / total).toFixed(1) : "0.0";
-      const avgCit = total ? (rows.reduce((s, r) => s + r.citations_used, 0) / total).toFixed(1) : "0.0";
+
+      const rets = rows
+        .map(r => (r.return_1y_pct !== "" && r.return_1y_pct != null ? parseFloat(r.return_1y_pct) : null))
+        .filter(v => v !== null && !Number.isNaN(v));
+      const avgRetEl = document.getElementById("kpiAvgRet");
+      if (rets.length) {
+        const avgR = rets.reduce((a, b) => a + b, 0) / rets.length;
+        avgRetEl.textContent = `${avgR >= 0 ? "+" : ""}${avgR.toFixed(1)}%`;
+        avgRetEl.style.color = avgR >= 0 ? "var(--pass)" : "var(--review)";
+      } else {
+        avgRetEl.textContent = "—";
+        avgRetEl.style.color = "var(--navy)";
+      }
 
       document.getElementById("kpiTotal").textContent = total;
       document.getElementById("kpiPass").textContent = passCount;
       document.getElementById("kpiPassPct").textContent = `${passPct}% passed automated citation check`;
       document.getElementById("kpiAvgSources").textContent = avgSrc;
-      document.getElementById("kpiAvgCit").textContent = avgCit;
 
       const donut = document.getElementById("donutChart");
       donut.style.background = total
@@ -522,13 +681,19 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
       rows.forEach(r => {
         const tr = document.createElement("tr");
         const pillClass = r.verification_status === "PASS" ? "pill-pass" : "pill-review";
+        const retVal = r.return_1y_pct !== "" && r.return_1y_pct != null ? parseFloat(r.return_1y_pct) : null;
+        const retHtml = retVal != null
+          ? `<span class="${retVal >= 0 ? "ret-pos" : "ret-neg"}">${retVal >= 0 ? "+" : ""}${retVal.toFixed(1)}%</span>`
+          : "—";
+        const priceHtml = r.price ? `${r.price} ${r.currency || ""}` : "—";
         tr.innerHTML = `
           <td><strong>${r.company_name}</strong></td>
-          <td>${r.ticker || "—"}</td>
+          <td><code style="font-size:12px;">${r.ticker || "—"}</code></td>
           <td>${r.sector || "—"}</td>
+          <td>${priceHtml}</td>
+          <td>${retHtml}</td>
           <td><span class="pill ${pillClass}">${r.verification_status}</span></td>
           <td>${r.sources_found}</td>
-          <td>${r.citations_used}</td>
           <td style="color:var(--muted);font-size:12px;">${r.engine}</td>
         `;
         tr.addEventListener("click", () => openDrawer(r));
@@ -541,4 +706,3 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
 </body>
 </html>
 """
-

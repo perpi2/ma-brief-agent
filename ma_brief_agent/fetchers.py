@@ -6,11 +6,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
-from .models import CompanyDossier, SourceItem
+from .models import CompanyDossier, FinancialSnapshot, SourceItem
 
-USER_AGENT = "MA-Brief-Agent/1.0 (https://github.com/perpihse/ma-brief-agent)"
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) MA-Brief-Agent/1.1"
 
 
 def _http_get(url: str, timeout: int = 12, retries: int = 2) -> bytes:
@@ -53,6 +53,75 @@ def fetch_wikipedia_summary(company_name: str) -> Optional[SourceItem]:
         return None
 
 
+def fetch_yahoo_financials(ticker: str) -> Tuple[Optional[FinancialSnapshot], Optional[SourceItem]]:
+    """Fetch 1-year public market data (price, 1Y return, 52W range, sparkline) via Yahoo Finance."""
+    if not ticker:
+        return None, None
+    encoded = urllib.parse.quote(ticker.strip())
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{encoded}?interval=1wk&range=1y"
+    try:
+        raw = _http_get(url)
+        data = json.loads(raw.decode("utf-8"))
+        results = data.get("chart", {}).get("result") or []
+        if not results:
+            return None, None
+
+        res = results[0]
+        meta = res.get("meta") or {}
+        closes_raw = (res.get("indicators", {}).get("quote") or [{}])[0].get("close") or []
+        closes = [round(float(c), 2) for c in closes_raw if c is not None]
+
+        price = meta.get("regularMarketPrice")
+        if price is None and closes:
+            price = closes[-1]
+        if price is None:
+            return None, None
+        price = round(float(price), 2)
+
+        currency = meta.get("currency") or "SEK"
+        exchange = meta.get("exchangeName") or meta.get("fullExchangeName")
+        w52_high = meta.get("fiftyTwoWeekHigh")
+        w52_low = meta.get("fiftyTwoWeekLow")
+        if w52_high is None and closes:
+            w52_high = max(closes)
+        if w52_low is None and closes:
+            w52_low = min(closes)
+
+        return_1y = None
+        if len(closes) >= 2 and closes[0] > 0:
+            return_1y = round(((price - closes[0]) / closes[0]) * 100.0, 1)
+
+        snap = FinancialSnapshot(
+            ticker=ticker,
+            currency=currency,
+            price=price,
+            return_1y_pct=return_1y,
+            week52_high=round(float(w52_high), 2) if w52_high is not None else None,
+            week52_low=round(float(w52_low), 2) if w52_low is not None else None,
+            exchange=exchange,
+            sparkline=closes[-26:],  # Last ~6 months / weekly points for crisp chart
+        )
+        ret_str = f"{return_1y:+.1f}%" if return_1y is not None else "N/A"
+        range_str = (
+            f"{snap.week52_low}–{snap.week52_high} {currency}"
+            if snap.week52_low is not None and snap.week52_high is not None
+            else "N/A"
+        )
+        src = SourceItem(
+            index=0,
+            source_type="market_data",
+            title=f"Yahoo Finance Market Data ({ticker})",
+            url=f"https://finance.yahoo.com/quote/{encoded}",
+            snippet=(
+                f"Latest share price: {price} {currency} ({exchange or 'Public Exchange'}); "
+                f"1Y price return: {ret_str}; 52-week range: {range_str}."
+            ),
+        )
+        return snap, src
+    except Exception:
+        return None, None
+
+
 def fetch_google_news_rss(company_name: str, max_items: int = 5) -> List[SourceItem]:
     """Fetch recent news articles for a company via Google News RSS."""
     query = urllib.parse.quote(f'"{company_name}" (acquisition OR strategy OR earnings OR product)')
@@ -69,7 +138,7 @@ def fetch_google_news_rss(company_name: str, max_items: int = 5) -> List[SourceI
                 continue
             items.append(
                 SourceItem(
-                    index=0,  # Assigned when assembling the dossier
+                    index=0,
                     source_type="news",
                     title=title,
                     url=link,
@@ -96,6 +165,10 @@ def build_company_dossier(
         sources.append(wiki)
         summary = wiki.snippet
 
+    financials, market_src = fetch_yahoo_financials(ticker) if ticker else (None, None)
+    if market_src:
+        sources.append(market_src)
+
     news_items = fetch_google_news_rss(company_name, max_items=max_news)
     sources.extend(news_items)
 
@@ -107,43 +180,53 @@ def build_company_dossier(
         ticker=ticker,
         sector=sector,
         summary=summary,
+        financials=financials,
         sources=sources,
     )
 
 
 def build_demo_dossier(
-    company_name: str = "Trimble Inc.",
-    ticker: str = "TRMB",
-    sector: str = "Geospatial & Industrial Technology",
+    company_name: str = "Mycronic",
+    ticker: str = "MYCR.ST",
+    sector: str = "High-Precision Production Equipment",
 ) -> CompanyDossier:
     """Return a realistic offline dossier so the pipeline can be tested without network access."""
+    financials = FinancialSnapshot(
+        ticker=ticker,
+        currency="SEK",
+        price=384.5,
+        return_1y_pct=18.4,
+        week52_high=412.0,
+        week52_low=308.0,
+        exchange="STO",
+        sparkline=[325, 330, 342, 338, 351, 360, 355, 370, 378, 369, 381, 384.5],
+    )
     sources = [
         SourceItem(
             index=1,
             source_type="wikipedia",
-            title="Trimble Inc.",
-            url="https://en.wikipedia.org/wiki/Trimble_Inc.",
+            title="Mycronic",
+            url="https://en.wikipedia.org/wiki/Mycronic",
             snippet=(
-                "Trimble Inc. is an American software, hardware, and services technology company "
-                "serving construction, agriculture, geospatial, and transportation industries with "
-                "positioning, modeling, and connectivity solutions."
+                "Mycronic AB is a Swedish high-tech company headquartered in Täby, developing "
+                "high-precision mask writers, surface-mount equipment, and inspection systems "
+                "for the global electronics industry."
             ),
         ),
         SourceItem(
             index=2,
-            source_type="news",
-            title="Trimble Expands Cloud-Connected Positioning Portfolio for Infrastructure Workflows",
-            url="https://example.com/news/trimble-cloud-positioning",
-            snippet="Trimble announced new cloud-connected GNSS and reality-capture software integrations.",
-            published_at="Mon, 07 Dec 2026 09:00:00 GMT",
+            source_type="market_data",
+            title=f"Yahoo Finance Market Data ({ticker})",
+            url=f"https://finance.yahoo.com/quote/{ticker}",
+            snippet="Latest share price: 384.5 SEK (STO); 1Y price return: +18.4%; 52-week range: 308.0–412.0 SEK.",
         ),
         SourceItem(
             index=3,
             source_type="news",
-            title="Trimble Reports Recurring Software Revenue Growth Amid Portfolio Streamlining",
-            url="https://example.com/news/trimble-recurring-revenue",
-            snippet="Management highlighted continued shift toward SaaS subscriptions and divestiture of non-core units.",
-            published_at="Thu, 19 Nov 2026 14:30:00 GMT",
+            title="Mycronic Receives Order for Precision Pattern Generator from Asian Display Customer",
+            url="https://example.com/news/mycronic-order",
+            snippet="Mycronic announced a new multi-million USD pattern generator order scheduled for delivery in 2027.",
+            published_at="Mon, 07 Dec 2026 09:00:00 GMT",
         ),
     ]
     return CompanyDossier(
@@ -151,5 +234,6 @@ def build_demo_dossier(
         ticker=ticker,
         sector=sector,
         summary=sources[0].snippet,
+        financials=financials,
         sources=sources,
     )

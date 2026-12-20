@@ -38,7 +38,7 @@ class TestMABriefPipeline(unittest.TestCase):
         md = render_markdown_brief(dossier, analysis, report, "deterministic-fallback")
 
         self.assertIn("Mandatory Human Review Checklist", md)
-        self.assertIn("Trimble Inc.", md)
+        self.assertIn("Mycronic", md)
 
         with tempfile.TemporaryDirectory() as tmp:
             out_dir = Path(tmp)
@@ -52,6 +52,9 @@ class TestMABriefPipeline(unittest.TestCase):
                         "company_name": dossier.company_name,
                         "ticker": dossier.ticker or "",
                         "sector": dossier.sector or "",
+                        "price": "384.50",
+                        "currency": "SEK",
+                        "return_1y_pct": "18.4",
                         "sources_found": str(len(dossier.sources)),
                         "citations_used": str(len(report.cited_indices)),
                         "verification_status": "PASS",
@@ -61,7 +64,7 @@ class TestMABriefPipeline(unittest.TestCase):
                 ],
             )
             self.assertTrue(csv_file.exists())
-            self.assertIn("Trimble Inc.", csv_file.read_text(encoding="utf-8"))
+            self.assertIn("Mycronic", csv_file.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

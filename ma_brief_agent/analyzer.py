@@ -30,15 +30,17 @@ def _build_prompt(dossier: CompanyDossier) -> str:
     ticker_info = f" ({dossier.ticker})" if dossier.ticker else ""
     sector_info = f" | Sector: {dossier.sector}" if dossier.sector else ""
     return (
-        "You are an M&A and Strategy analyst preparing an initial target screening brief "
-        "for an executive leadership team.\n\n"
+        "You are an M&A and Corporate Strategy analyst at a global industrial technology leader "
+        "(similar to Hexagon AB, listed on Nasdaq Stockholm) preparing a concise target screening brief "
+        "for the executive leadership team.\n\n"
         f"Target Company: {dossier.company_name}{ticker_info}{sector_info}\n\n"
         "RULES:\n"
-        "1. Rely ONLY on the numbered sources provided below. Do not invent financial figures.\n"
+        "1. Rely ONLY on the numbered sources provided below. Never invent revenue, EBITDA, or valuation figures.\n"
         "2. Every factual claim MUST end with an explicit citation like [Source 1] or [Source 2].\n"
-        "3. If information is missing from the sources, explicitly state 'Not available in retrieved sources'.\n"
-        "4. Write concise, executive-ready Markdown with these exact headings:\n"
+        "3. If a metric is missing from the sources, explicitly state 'Not available in retrieved sources'.\n"
+        "4. Write crisp, executive-ready Markdown using these exact headings:\n"
         "   - ## Executive Summary\n"
+        "   - ## Market Snapshot & Strategic Fit\n"
         "   - ## Recent Strategic Developments\n"
         "   - ## Preliminary Due Diligence Questions\n\n"
         f"RETRIEVED SOURCES:\n{sources_block}\n"
@@ -92,6 +94,7 @@ def generate_llm_analysis(
 def generate_deterministic_analysis(dossier: CompanyDossier) -> str:
     """Fallback structured brief generator when running without an LLM API key."""
     wiki_sources = [s for s in dossier.sources if s.source_type == "wikipedia"]
+    market_sources = [s for s in dossier.sources if s.source_type == "market_data"]
     news_sources = [s for s in dossier.sources if s.source_type == "news"]
 
     if wiki_sources:
@@ -99,6 +102,20 @@ def generate_deterministic_analysis(dossier: CompanyDossier) -> str:
         exec_summary = f"{w.snippet} [Source {w.index}]"
     else:
         exec_summary = "Company overview not available in retrieved sources."
+
+    sector_text = dossier.sector or "industrial technology"
+    if market_sources:
+        m = market_sources[0]
+        strategic_block = (
+            f"- **Public Market Snapshot:** {m.snippet} [Source {m.index}]\n"
+            f"- **Strategic Positioning:** Operates within **{sector_text}**; evaluate product adjacency, "
+            "recurring software share, and Nordic/global customer overlap against internal Business Areas."
+        )
+    else:
+        strategic_block = (
+            "- **Public Market Snapshot:** Market data not available in retrieved sources.\n"
+            f"- **Strategic Positioning:** Operates within **{sector_text}**; verify ownership and scale via primary filings."
+        )
 
     if news_sources:
         news_bullets = "\n".join(
@@ -111,14 +128,16 @@ def generate_deterministic_analysis(dossier: CompanyDossier) -> str:
         news_bullets = "- No recent news articles retrieved."
 
     dd_questions = [
-        f"- Validate {dossier.company_name}'s revenue split (hardware vs. recurring software/SaaS) from latest annual filings.",
-        "- Assess product overlap, customer concentration, and regional footprint relative to existing Business Areas.",
-        "- Verify recent M&A activity, divestitures, and balance sheet capacity from primary financial statements.",
+        f"- Validate {dossier.company_name}'s revenue split (hardware vs. recurring software/services) and EBITA margin from latest annual filings.",
+        "- Assess product overlap, customer concentration, and M&A track record relative to existing Business Areas.",
+        "- Confirm valuation multiples (EV/EBITA, EV/Sales) and balance sheet capacity from primary financial statements.",
     ]
 
     return (
         "## Executive Summary\n"
         f"{exec_summary}\n\n"
+        "## Market Snapshot & Strategic Fit\n"
+        f"{strategic_block}\n\n"
         "## Recent Strategic Developments\n"
         f"{news_bullets}\n\n"
         "## Preliminary Due Diligence Questions\n"
