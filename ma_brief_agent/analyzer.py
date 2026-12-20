@@ -8,7 +8,7 @@ from typing import Optional
 
 from .models import CompanyDossier
 
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
 
 def _format_sources_for_prompt(dossier: CompanyDossier) -> str:
