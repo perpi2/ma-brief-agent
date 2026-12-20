@@ -142,6 +142,8 @@ def write_html_dashboard(
         item["latest_report_url"] = extra.get("latest_report_url")
         item["review"] = extra.get("review") or {}
         item["dd_document"] = extra.get("dd_document")
+        item["dd_documents"] = extra.get("dd_documents") or []
+        item["dd_history"] = extra.get("dd_history") or []
         payload.append(item)
 
     html = render_dashboard_html(payload, live_app=False, gemini_active=False)
@@ -640,6 +642,109 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
       white-space: pre-wrap;
       line-height: 1.45;
     }
+    .dd-docs-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+    .dd-doc-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 11px;
+      font-size: 12.5px;
+    }
+    .dd-doc-info {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+    .dd-type-tag {
+      background: #e0f2fe;
+      color: #0369a1;
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 4px;
+      white-space: nowrap;
+    }
+    .dd-type-tag.quarterly { background: #fef3c7; color: #92400e; }
+    .dd-doc-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .dd-scope-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .dd-scope-select {
+      padding: 6px 10px;
+      border-radius: 7px;
+      border: 1px solid #cbd5e1;
+      background: #fff;
+      font-size: 12.5px;
+      color: var(--navy);
+      min-width: 210px;
+    }
+    .dd-chip-compare {
+      border-color: #0284c7;
+      background: #eff6ff;
+      color: #0369a1;
+      font-weight: 600;
+    }
+    .dd-doc-legend {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+    .dd-legend-pill {
+      background: #f1f5f9;
+      color: #334155;
+      border: 1px solid #e2e8f0;
+      border-radius: 5px;
+      padding: 2px 8px;
+      font-size: 11px;
+    }
+    .dd-history {
+      margin-top: 12px;
+      padding-top: 10px;
+      border-top: 1px dashed #cbd5e1;
+    }
+    .dd-history-list {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      margin-top: 6px;
+    }
+    .dd-history-btn {
+      text-align: left;
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 6px 10px;
+      font-size: 12px;
+      color: #334155;
+      cursor: pointer;
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .dd-history-btn:hover { border-color: var(--accent); background: #f0f9ff; }
     .add-bar {
       background: var(--card);
       border: 1px solid var(--border);
@@ -867,22 +972,34 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
       <div class="brief-body" id="drawerBrief"></div>
       <div class="dd-card" id="ddCard" style="display:none;">
         <div class="dd-header">
-          <h3 style="font-size:14.5px;color:var(--navy);">Annual Report Due Diligence (PDF Q&amp;A)</h3>
-          <span class="pill review-pill-pending" id="ddDocBadge">No PDF uploaded</span>
+          <h3 style="font-size:14.5px;color:var(--navy);">Annual &amp; Quarterly Report Due Diligence (Multi-PDF Q&amp;A)</h3>
+          <span class="pill review-pill-pending" id="ddDocBadge">No PDFs saved</span>
         </div>
         <div class="dd-upload-row">
-          <label class="dd-file-label" for="ddPdfInput">📄 Upload Annual / Q-Report PDF</label>
+          <select id="ddReportTypeSelect" class="dd-scope-select" style="min-width:155px;">
+            <option value="auto">Auto-detect type</option>
+            <option value="Annual Report">Annual Report</option>
+            <option value="Quarterly Report">Quarterly Report (Q1–Q4)</option>
+            <option value="Financial Report">Other Filing</option>
+          </select>
+          <label class="dd-file-label" for="ddPdfInput">📄 Add Report PDF</label>
           <input type="file" id="ddPdfInput" accept="application/pdf" style="display:none;" />
           <span id="ddUploadStatus" style="font-size:12px;color:var(--muted);"></span>
         </div>
+        <div id="ddDocsList" class="dd-docs-list"></div>
+        <div id="ddScopeBar" class="dd-scope-bar" style="display:none;">
+          <label for="ddScopeSelect"><strong>Query scope:</strong></label>
+          <select id="ddScopeSelect" class="dd-scope-select"></select>
+        </div>
         <div class="dd-chips" id="ddQuickChips">
+          <button type="button" class="dd-chip dd-chip-compare" id="ddCompareChip" style="display:none;" data-compare="1" data-q="Jämför rapporterna och sammanfatta det viktigaste som hänt från den äldre rapporten fram till den senaste gällande omsättning, lönsamhet, risker och utsikter.">🔄 Compare reports: what changed up to latest?</button>
           <button type="button" class="dd-chip" data-q="What share of revenue is recurring or software/SaaS? Cite exact figures and pages.">Recurring / software revenue split?</button>
           <button type="button" class="dd-chip" data-q="What are the key risks and customer concentration mentioned in the report?">Key risks &amp; customer concentration?</button>
           <button type="button" class="dd-chip" data-q="Summarize recent acquisitions, M&amp;A activity, and capital allocation.">Recent M&amp;A &amp; capital allocation?</button>
           <button type="button" class="dd-chip" data-q="What are the profitability drivers, margins, and financial targets?">Profitability drivers &amp; financial targets?</button>
         </div>
         <div class="dd-ask-row">
-          <input type="text" id="ddQuestionInput" class="review-input" style="font-size:13px;padding:8px 11px;" placeholder="Ask a question in Swedish or English (e.g. Hur stor del av omsättningen är återkommande?)..." />
+          <input type="text" id="ddQuestionInput" class="review-input" style="font-size:13px;padding:8px 11px;" placeholder="Ask a question in Swedish or English (e.g. Vad har ändrats mellan årsrapporten och Q3?)..." />
           <button type="button" class="primary-btn" id="ddAskBtn" style="padding:8px 14px;font-size:12.5px;">Ask PDF</button>
         </div>
         <div class="dd-answer-box" id="ddAnswerBox">
@@ -890,11 +1007,16 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
             <span id="ddVerifyPill" class="pill review-pill-pending"></span>
             <span id="ddEngineMeta"></span>
           </div>
+          <div id="ddDocLegend" class="dd-doc-legend" style="display:none;"></div>
           <div class="brief-body" id="ddAnswerBody" style="font-size:13px;"></div>
           <details class="dd-excerpts" id="ddExcerptsDetails" style="display:none;">
             <summary>View retrieved PDF source page excerpts</summary>
             <div id="ddExcerptsList"></div>
           </details>
+        </div>
+        <div class="dd-history" id="ddHistoryBox" style="display:none;">
+          <div style="font-size:11.5px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:0.4px;">Saved Q&amp;A History</div>
+          <div id="ddHistoryList" class="dd-history-list"></div>
         </div>
       </div>
       <div class="checklist" id="reviewBox">
@@ -1107,6 +1229,7 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
       s = s.replace(/`([^`]+)`/g, '<code style="background:#f1f5f9;padding:1px 5px;border-radius:4px;font-size:12px;">$1</code>');
       s = s.replace(/\*([^*]+)\*/g, '<em>$1</em>');
       s = s.replace(/\[Source\s+(\d+)\]/g, '<span class="src-badge">Source $1</span>');
+      s = s.replace(/\[Doc\s*(\d+)\s*,\s*p\.\s*(\d+)\]/gi, '<span class="page-badge">Doc $1 · p. $2</span>');
       s = s.replace(/\[p\.\s*(\d+)\]/gi, '<span class="page-badge">p. $1</span>');
       return s;
     }
@@ -1131,7 +1254,7 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
         } else if (line.startsWith("### ")) {
           if (inList) { html += "</ul>"; inList = false; }
           html += `<h3>${formatInline(line.slice(4))}</h3>`;
-        } else if (line.startsWith("- ")) {
+        } else if (line.startsWith("- ") || line.startsWith("* ")) {
           if (!inList) { html += "<ul>"; inList = true; }
           html += `<li>${formatInline(line.slice(2))}</li>`;
         } else {
@@ -1189,6 +1312,7 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
     }
 
     function openDrawer(row) {
+      currentDrawerCompany = row.company_name;
       document.getElementById("drawerTitle").textContent = row.company_name;
       document.getElementById("drawerMeta").textContent =
         `${row.ticker || "Private"}${row.exchange ? " • " + row.exchange : ""} • ${row.sector || "N/A"} • Status: ${row.verification_status}`;
@@ -1276,6 +1400,188 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
       }
     }
 
+    function getCompanyDdDocs(row) {
+      if (Array.isArray(row.dd_documents) && row.dd_documents.length > 0) {
+        return row.dd_documents;
+      }
+      if (row.dd_document && row.dd_document.filename) {
+        return [Object.assign({ doc_id: "legacy_001", report_type: "Financial Report" }, row.dd_document)];
+      }
+      return [];
+    }
+
+    function displayDdResult(result) {
+      const box = document.getElementById("ddAnswerBox");
+      const bodyEl = document.getElementById("ddAnswerBody");
+      const pill = document.getElementById("ddVerifyPill");
+      const meta = document.getElementById("ddEngineMeta");
+      const legendEl = document.getElementById("ddDocLegend");
+      const excDetails = document.getElementById("ddExcerptsDetails");
+      const excList = document.getElementById("ddExcerptsList");
+
+      box.style.display = "block";
+      const isCompare = result.mode === "compare";
+
+      if (result.verified) {
+        const citedCount = isCompare
+          ? (result.cited || []).length
+          : (result.cited_pages || []).length;
+        pill.className = "pill review-pill-approved";
+        pill.textContent = isCompare
+          ? `✓ Multi-Doc Citations Verified (${citedCount} cited)`
+          : `✓ Page Citations Verified (${citedCount} cited)`;
+      } else {
+        pill.className = "pill review-pill-progress";
+        if (isCompare && result.invalid && result.invalid.length) {
+          pill.textContent = `Review Needed (unverified: ${result.invalid.map(x => `Doc ${x.doc} p.${x.page}`).join(", ")})`;
+        } else if (result.invalid_pages && result.invalid_pages.length) {
+          pill.textContent = `Review Needed (unverified: p. ${result.invalid_pages.join(", ")})`;
+        } else {
+          pill.textContent = "Review Needed (no citations)";
+        }
+      }
+
+      const scopeInfo = result.scope_label ? ` • ${result.scope_label}` : "";
+      const timeInfo = result.asked_at ? ` • ${result.asked_at}` : "";
+      meta.textContent = `${result.engine || ""}${scopeInfo}${timeInfo}`;
+
+      const docMap = result.doc_map || [];
+      if (isCompare && docMap.length >= 2) {
+        legendEl.style.display = "flex";
+        legendEl.innerHTML = docMap.map(d =>
+          `<span class="dd-legend-pill"><strong>Doc ${d.doc}:</strong> ${escapeHtml(d.filename)} (${escapeHtml(d.report_type || "Report")})</span>`
+        ).join("");
+      } else {
+        legendEl.style.display = "none";
+        legendEl.innerHTML = "";
+      }
+
+      bodyEl.innerHTML = renderMarkdown(result.answer || "");
+
+      const excerpts = result.excerpts || [];
+      if (excerpts.length) {
+        excList.innerHTML = excerpts.map(ex => {
+          const header = ex.doc
+            ? `Doc ${ex.doc} · ${escapeHtml(ex.filename || "")} · Page ${ex.page}`
+            : `Page ${ex.page}`;
+          return `<div class="dd-excerpt-item"><strong>${header}:</strong> ${escapeHtml(ex.snippet || "")}</div>`;
+        }).join("");
+        excDetails.style.display = "block";
+      } else {
+        excDetails.style.display = "none";
+      }
+    }
+
+    function renderDdHistory(row) {
+      const histBox = document.getElementById("ddHistoryBox");
+      const histList = document.getElementById("ddHistoryList");
+      const hist = Array.isArray(row.dd_history) ? row.dd_history : [];
+      if (!hist.length) {
+        histBox.style.display = "none";
+        histList.innerHTML = "";
+        return;
+      }
+      histBox.style.display = "block";
+      histList.innerHTML = "";
+      hist.forEach(entry => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "dd-history-btn";
+        const qShort = (entry.question || "").length > 68 ? entry.question.slice(0, 65) + "..." : (entry.question || "");
+        btn.innerHTML = `<span>${escapeHtml(qShort)}</span><span style="color:var(--muted);white-space:nowrap;font-size:11px;">${escapeHtml(entry.scope_label || "")}</span>`;
+        btn.addEventListener("click", () => {
+          document.getElementById("ddQuestionInput").value = entry.question || "";
+          displayDdResult(entry);
+        });
+        histList.appendChild(btn);
+      });
+    }
+
+    function renderDdDocsListAndScope(row, preferredScope = null) {
+      const docs = getCompanyDdDocs(row);
+      const badge = document.getElementById("ddDocBadge");
+      const listEl = document.getElementById("ddDocsList");
+      const scopeBar = document.getElementById("ddScopeBar");
+      const scopeSelect = document.getElementById("ddScopeSelect");
+      const compareChip = document.getElementById("ddCompareChip");
+
+      if (!docs.length) {
+        badge.className = "pill review-pill-pending";
+        badge.textContent = "No PDFs saved";
+        listEl.innerHTML = "";
+        scopeBar.style.display = "none";
+        compareChip.style.display = "none";
+        return;
+      }
+
+      badge.className = "pill review-pill-approved";
+      badge.textContent = docs.length === 1
+        ? `1 report saved`
+        : `${docs.length} reports saved`;
+
+      listEl.innerHTML = "";
+      docs.forEach(doc => {
+        const div = document.createElement("div");
+        div.className = "dd-doc-item";
+        const rtype = doc.report_type || "Financial Report";
+        const isQ = rtype.toLowerCase().includes("quarterly");
+        const openLink = doc.has_pdf === false
+          ? ""
+          : `<a class="review-open-link" href="/api/dd/file?company=${encodeURIComponent(row.company_name)}&doc_id=${encodeURIComponent(doc.doc_id)}" target="_blank" rel="noopener">Open PDF ↗</a>`;
+        div.innerHTML = `
+          <div class="dd-doc-info">
+            <span class="dd-type-tag ${isQ ? "quarterly" : ""}">${escapeHtml(rtype)}</span>
+            <strong>${escapeHtml(doc.filename)}</strong>
+            <span style="color:var(--muted);font-size:11.5px;">(${doc.page_count || 0} pages)</span>
+          </div>
+          <div class="dd-doc-actions">
+            ${openLink}
+            <button type="button" class="remove-btn" title="Delete saved PDF">&times;</button>
+          </div>
+        `;
+        div.querySelector(".remove-btn").addEventListener("click", async () => {
+          const resp = await fetch("/api/dd/delete", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ company: row.company_name, doc_id: doc.doc_id }),
+          });
+          const json = await resp.json();
+          if (resp.ok && json.items) {
+            DATA = json.items;
+            const updated = DATA.find(x => x.company_name === row.company_name) || row;
+            renderDdDocsListAndScope(updated);
+          }
+        });
+        listEl.appendChild(div);
+      });
+
+      scopeBar.style.display = "flex";
+      const prevVal = preferredScope || scopeSelect.value;
+      scopeSelect.innerHTML = "";
+      if (docs.length >= 2) {
+        const optAll = document.createElement("option");
+        optAll.value = "ALL";
+        optAll.textContent = `Compare All Reports (${docs.length})`;
+        scopeSelect.appendChild(optAll);
+        compareChip.style.display = "inline-block";
+      } else {
+        compareChip.style.display = "none";
+      }
+      docs.forEach(doc => {
+        const opt = document.createElement("option");
+        opt.value = doc.doc_id;
+        opt.textContent = `${doc.filename} (${doc.report_type || "Report"})`;
+        scopeSelect.appendChild(opt);
+      });
+      if ([...scopeSelect.options].some(o => o.value === prevVal)) {
+        scopeSelect.value = prevVal;
+      } else if (docs.length >= 2) {
+        scopeSelect.value = "ALL";
+      } else {
+        scopeSelect.value = docs[0].doc_id;
+      }
+    }
+
     function renderDdSection(row) {
       const card = document.getElementById("ddCard");
       if (!IS_LIVE_APP) {
@@ -1283,38 +1589,40 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
         return;
       }
       card.style.display = "block";
-      const badge = document.getElementById("ddDocBadge");
-      const doc = row.dd_document;
-      if (doc && doc.filename) {
-        badge.className = "pill review-pill-approved";
-        badge.textContent = `📄 ${doc.filename} (${doc.page_count} pages)`;
-      } else {
-        badge.className = "pill review-pill-pending";
-        badge.textContent = "No PDF uploaded";
-      }
       document.getElementById("ddUploadStatus").textContent = "";
-      document.getElementById("ddAnswerBox").style.display = "none";
       document.getElementById("ddQuestionInput").value = "";
       document.getElementById("ddPdfInput").value = "";
+      const docs = getCompanyDdDocs(row);
+      renderDdDocsListAndScope(row, docs.length >= 2 ? "ALL" : (docs[0] ? docs[0].doc_id : null));
+      renderDdHistory(row);
+
+      const hist = Array.isArray(row.dd_history) ? row.dd_history : [];
+      if (hist.length) {
+        displayDdResult(hist[0]);
+      } else {
+        document.getElementById("ddAnswerBox").style.display = "none";
+      }
     }
 
-    async function askDdQuestion(questionText) {
+    async function askDdQuestion(questionText, forceScope = null) {
       if (!IS_LIVE_APP || !currentDrawerCompany) return;
       const q = (questionText || "").trim();
       if (!q) return;
+      const scopeSelect = document.getElementById("ddScopeSelect");
+      const docId = forceScope || (scopeSelect && scopeSelect.value ? scopeSelect.value : "ALL");
       const askBtn = document.getElementById("ddAskBtn");
       const box = document.getElementById("ddAnswerBox");
       const bodyEl = document.getElementById("ddAnswerBody");
       const pill = document.getElementById("ddVerifyPill");
       const meta = document.getElementById("ddEngineMeta");
       const excDetails = document.getElementById("ddExcerptsDetails");
-      const excList = document.getElementById("ddExcerptsList");
 
       askBtn.disabled = true;
       box.style.display = "block";
       pill.className = "pill review-pill-progress";
-      pill.textContent = "Analyzing PDF...";
+      pill.textContent = docId === "ALL" ? "Comparing reports..." : "Analyzing PDF...";
       meta.textContent = "";
+      document.getElementById("ddDocLegend").style.display = "none";
       bodyEl.innerHTML = "<p>Searching pages and generating cited answer...</p>";
       excDetails.style.display = "none";
 
@@ -1322,7 +1630,7 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
         const resp = await fetch("/api/dd/ask", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ company: currentDrawerCompany, question: q }),
+          body: JSON.stringify({ company: currentDrawerCompany, question: q, doc_id: docId }),
         });
         const json = await resp.json();
         if (!resp.ok || json.error) {
@@ -1331,25 +1639,12 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
           bodyEl.innerHTML = `<p style="color:#b91c1c;">${escapeHtml(json.error || resp.statusText)}</p>`;
           return;
         }
-        if (json.verified) {
-          pill.className = "pill review-pill-approved";
-          pill.textContent = `✓ Page Citations Verified (${(json.cited_pages || []).length} cited)`;
-        } else {
-          pill.className = "pill review-pill-progress";
-          pill.textContent = (json.invalid_pages && json.invalid_pages.length)
-            ? `Review Needed (unverified: p. ${json.invalid_pages.join(", ")})`
-            : "Review Needed (no page citations)";
+        if (json.items) {
+          DATA = json.items;
+          const updated = DATA.find(x => x.company_name === currentDrawerCompany);
+          if (updated) renderDdHistory(updated);
         }
-        meta.textContent = `${json.engine || ""} • Retrieved pages: ${(json.retrieved_pages || []).join(", ")}`;
-        bodyEl.innerHTML = renderMarkdown(json.answer || "");
-
-        const excerpts = json.excerpts || [];
-        if (excerpts.length) {
-          excList.innerHTML = excerpts.map(ex => `
-            <div class="dd-excerpt-item"><strong>Page ${ex.page}:</strong> ${escapeHtml(ex.snippet || "")}</div>
-          `).join("");
-          excDetails.style.display = "block";
-        }
+        displayDdResult(json);
       } catch (err) {
         pill.className = "pill pill-review";
         pill.textContent = "Error";
@@ -1362,9 +1657,10 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
     document.getElementById("ddPdfInput").addEventListener("change", e => {
       const file = e.target.files && e.target.files[0];
       if (!file || !currentDrawerCompany) return;
+      const reportType = document.getElementById("ddReportTypeSelect").value || "auto";
       const statusEl = document.getElementById("ddUploadStatus");
       statusEl.style.color = "#0284c7";
-      statusEl.textContent = `Uploading & extracting text from ${file.name}...`;
+      statusEl.textContent = `Saving & indexing ${file.name}...`;
       const reader = new FileReader();
       reader.onload = async () => {
         try {
@@ -1376,6 +1672,7 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
             body: JSON.stringify({
               company: currentDrawerCompany,
               filename: file.name,
+              report_type: reportType,
               pdf_base64: b64,
             }),
           });
@@ -1386,12 +1683,17 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
             return;
           }
           DATA = json.items || DATA;
+          const updated = DATA.find(x => x.company_name === currentDrawerCompany);
           const doc = json.dd_document;
-          const badge = document.getElementById("ddDocBadge");
-          badge.className = "pill review-pill-approved";
-          badge.textContent = `📄 ${doc.filename} (${doc.page_count} pages)`;
+          const newDocsCount = (json.dd_documents || []).length;
+          if (updated) {
+            renderDdDocsListAndScope(updated, newDocsCount >= 2 ? "ALL" : doc.doc_id);
+          }
           statusEl.style.color = "#15803d";
-          statusEl.textContent = `Indexed ${doc.text_pages} text page(s). Ready for questions!`;
+          statusEl.textContent = newDocsCount >= 2
+            ? `Saved ${doc.filename} (${doc.text_pages} text pages). You can now compare all ${newDocsCount} reports!`
+            : `Saved ${doc.filename} (${doc.text_pages} text pages). Ready for questions!`;
+          e.target.value = "";
         } catch (err) {
           statusEl.style.color = "#b91c1c";
           statusEl.textContent = `Upload error: ${err}`;
@@ -1403,8 +1705,9 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
     document.querySelectorAll("#ddQuickChips .dd-chip").forEach(chip => {
       chip.addEventListener("click", () => {
         const q = chip.dataset.q || chip.textContent;
+        const forceAll = chip.dataset.compare === "1" ? "ALL" : null;
         document.getElementById("ddQuestionInput").value = q;
-        askDdQuestion(q);
+        askDdQuestion(q, forceAll);
       });
     });
 

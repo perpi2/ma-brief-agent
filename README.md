@@ -5,7 +5,7 @@ An automated Python workflow and local web app for M&A target screening, competi
 - Source-linked Markdown briefs with a mandatory **Human Review Checklist**
 - A Power BI/Excel-ready `output/pipeline_summary.csv`
 - A local interactive web app (`app.py` / `start_app.bat`) with live ticker/name autocomplete, share-price charts, persistent analyst reviews with comments & evidence links
-- **Annual Report Due Diligence Q&A (`pdf_dd.py`)** — upload any annual or quarterly report PDF and ask questions in Swedish or English with verified `[p. N]` page citations and inspectable source excerpts
+- **Annual & Quarterly Report Due Diligence Q&A (`pdf_dd.py`)** — upload and permanently save multiple PDFs per company (e.g., Annual Report + latest Q1–Q4 report), open saved PDFs inline, switch between individual reports or **Compare All Reports** with verified `[Doc K, p. N]` / `[p. N]` citations and persistent Q&A history
 - **1-Slide PowerPoint Tear Sheet Export (`pptx_export.py`)** — generate an executive 16:9 `.pptx` slide complete with KPI cards, a native editable share-price line chart, strategic summary, DD questions, and review sign-off status
 
 The core screening pipeline, CLI, unit tests, and HTML dashboard run on the **Python standard library alone**. Only the PDF Q&A and PowerPoint export features use optional packages listed in `requirements.txt`.

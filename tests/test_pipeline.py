@@ -5,7 +5,12 @@ from pathlib import Path
 
 from ma_brief_agent.analyzer import generate_deterministic_analysis
 from ma_brief_agent.fetchers import build_demo_dossier
-from ma_brief_agent.pdf_dd import answer_dd_question, verify_page_citations
+from ma_brief_agent.pdf_dd import (
+    answer_dd_multi_question,
+    answer_dd_question,
+    verify_multi_doc_citations,
+    verify_page_citations,
+)
 from ma_brief_agent.renderer import render_markdown_brief, write_brief, write_pipeline_summary_csv
 from ma_brief_agent.verifier import verify_analysis
 
@@ -91,6 +96,53 @@ class TestMABriefPipeline(unittest.TestCase):
         check = verify_page_citations("Operating margin reached 25% [p. 99].", [1, 4, 12])
         self.assertFalse(check["verified"])
         self.assertEqual(check["invalid_pages"], [99])
+
+    def test_pdf_dd_multi_doc_comparison_and_verification(self) -> None:
+        docs = [
+            {
+                "doc_id": "ar_2025",
+                "filename": "example-ar-2025.pdf",
+                "report_type": "Annual Report",
+                "pages": [
+                    (1, "Annual Report 2025 overview."),
+                    (34, "Goodwill och kundrelationer uppgår till 213,4 mkr och prövas årligen."),
+                ],
+            },
+            {
+                "doc_id": "q3_2026",
+                "filename": "example-q3-2026.pdf",
+                "report_type": "Quarterly Report",
+                "pages": [
+                    (1, "Interim Report Q3 2026 summary."),
+                    (8, "Goodwill uppgår till 143,9 mkr och omsättningen ökade i kvartalet."),
+                ],
+            },
+        ]
+        result = answer_dd_multi_question(
+            company_name="Example Corp",
+            docs=docs,
+            question="Jämför rapporterna: vad har hänt med goodwill och omsättning?",
+            api_key=None,
+            top_k_per_doc=2,
+        )
+        self.assertEqual(result["mode"], "compare")
+        self.assertTrue(result["verified"])
+        self.assertEqual(len(result["doc_map"]), 2)
+        self.assertIn(1, result["retrieved_by_doc"])
+        self.assertIn(2, result["retrieved_by_doc"])
+        self.assertEqual(result["invalid"], [])
+
+    def test_multi_doc_citation_verifier_flags_invalid_doc_or_page(self) -> None:
+        check = verify_multi_doc_citations(
+            "Revenue grew [Doc 1, p. 12] while debt changed [Doc 3, p. 1] and risk [Doc 1, p. 99].",
+            {1: [12, 34], 2: [8]},
+        )
+        self.assertFalse(check["verified"])
+        self.assertEqual(check["cited"], [{"doc": 1, "page": 12}])
+        self.assertEqual(
+            check["invalid"],
+            [{"doc": 1, "page": 99}, {"doc": 3, "page": 1}],
+        )
 
     @unittest.skipUnless(importlib.util.find_spec("pptx"), "python-pptx not installed")
     def test_pptx_tear_sheet_export_smoke(self) -> None:

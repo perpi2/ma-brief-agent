@@ -4,8 +4,10 @@ import base64
 import csv
 import json
 import os
+import re
 import threading
 import urllib.parse
+import uuid
 import webbrowser
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,7 +15,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from ma_brief_agent.fetchers import search_companies
-from ma_brief_agent.pdf_dd import answer_dd_question, extract_pdf_pages
+from ma_brief_agent.pdf_dd import (
+    answer_dd_multi_question,
+    answer_dd_question,
+    extract_pdf_pages,
+)
 from ma_brief_agent.pptx_export import build_tear_sheet_pptx
 from ma_brief_agent.renderer import (
     render_dashboard_html,
@@ -91,6 +97,8 @@ def _save_state() -> None:
             "latest_report_url": item.get("latest_report_url"),
             "review": item.get("review") or {},
             "dd_document": item.get("dd_document"),
+            "dd_documents": item.get("dd_documents") or [],
+            "dd_history": item.get("dd_history") or [],
         }
 
     write_pipeline_summary_csv(OUTPUT_DIR, rows)
@@ -102,6 +110,7 @@ def _load_initial_state() -> None:
     if STATE_FILE.exists():
         try:
             _STATE = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+            _migrate_legacy_dd_cache()
             return
         except Exception:
             pass
@@ -147,29 +156,136 @@ def _append_to_targets_csv(company: str, ticker: str, sector: str) -> None:
         writer.writerows(existing)
 
 
+def _infer_report_type(filename: str) -> str:
+    low = (filename or "").lower()
+    if re.search(r"\b(q[1-4]|kvartal|interim|delår|delars|halvår)\b", low) or re.search(r"[-_](q[1-4])[-_.]", low):
+        return "Quarterly Report"
+    if re.search(r"(annual|årsredovisning|arsredovisning|bokslut|\bar[-_])", low):
+        return "Annual Report"
+    return "Financial Report"
+
+
+def _company_dd_dir(company_name: str) -> Path:
+    return DD_CACHE_DIR / slugify(company_name)
+
+
 def _dd_cache_path(company_name: str) -> Path:
     return DD_CACHE_DIR / f"{slugify(company_name)}_dd.json"
 
 
-def _save_dd_cache(company_name: str, filename: str, pages: List[Tuple[int, str]]) -> None:
-    DD_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+def _save_dd_document(
+    company_name: str,
+    filename: str,
+    report_type: str,
+    pdf_bytes: bytes,
+    pages: List[Tuple[int, str]],
+) -> Dict[str, Any]:
+    comp_dir = _company_dd_dir(company_name)
+    comp_dir.mkdir(parents=True, exist_ok=True)
+    doc_id = f"{slugify(Path(filename).stem)[:32]}_{uuid.uuid4().hex[:6]}"
+    uploaded_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    resolved_type = report_type.strip() if report_type and report_type.strip().lower() != "auto" else _infer_report_type(filename)
+
+    pdf_path = comp_dir / f"{doc_id}.pdf"
+    json_path = comp_dir / f"{doc_id}.json"
+    if pdf_bytes:
+        pdf_path.write_bytes(pdf_bytes)
     payload = {
+        "doc_id": doc_id,
         "filename": filename,
+        "report_type": resolved_type,
+        "uploaded_at": uploaded_at,
         "pages": [[int(p), text] for p, text in pages],
     }
-    _dd_cache_path(company_name).write_text(
-        json.dumps(payload, ensure_ascii=False), encoding="utf-8"
-    )
+    json_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    return {
+        "doc_id": doc_id,
+        "filename": filename,
+        "report_type": resolved_type,
+        "page_count": len(pages),
+        "text_pages": sum(1 for _, t in pages if t),
+        "uploaded_at": uploaded_at,
+        "has_pdf": bool(pdf_bytes),
+    }
 
 
-def _load_dd_cache(company_name: str) -> Optional[Dict[str, Any]]:
-    path = _dd_cache_path(company_name)
+def _load_dd_document(company_name: str, doc_id: str) -> Optional[Dict[str, Any]]:
+    safe_id = Path(doc_id).name
+    path = _company_dd_dir(company_name) / f"{safe_id}.json"
     if not path.exists():
         return None
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except Exception:
         return None
+
+
+def _delete_dd_document(company_name: str, doc_id: str) -> None:
+    safe_id = Path(doc_id).name
+    comp_dir = _company_dd_dir(company_name)
+    for ext in (".json", ".pdf"):
+        target = comp_dir / f"{safe_id}{ext}"
+        if target.exists():
+            try:
+                target.unlink()
+            except Exception:
+                pass
+
+
+def _migrate_legacy_dd_cache() -> None:
+    """Migrate single-file legacy DD cache entries into per-company multi-PDF storage."""
+    changed = False
+    for item in _STATE:
+        company = item.get("company_name", "")
+        if not company:
+            continue
+        docs_list = item.get("dd_documents")
+        legacy_meta = item.get("dd_document")
+        if docs_list:
+            continue
+        legacy_path = _dd_cache_path(company)
+        if not legacy_meta and not legacy_path.exists():
+            continue
+        if legacy_path.exists():
+            try:
+                data = json.loads(legacy_path.read_text(encoding="utf-8"))
+                filename = str(data.get("filename") or (legacy_meta or {}).get("filename") or "filing.pdf")
+                pages = [(int(p), str(t)) for p, t in (data.get("pages") or [])]
+                comp_dir = _company_dd_dir(company)
+                comp_dir.mkdir(parents=True, exist_ok=True)
+                doc_id = "legacy_001"
+                report_type = _infer_report_type(filename)
+                uploaded_at = str((legacy_meta or {}).get("uploaded_at") or datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"))
+                (comp_dir / f"{doc_id}.json").write_text(
+                    json.dumps(
+                        {
+                            "doc_id": doc_id,
+                            "filename": filename,
+                            "report_type": report_type,
+                            "uploaded_at": uploaded_at,
+                            "pages": [[p, t] for p, t in pages],
+                        },
+                        ensure_ascii=False,
+                    ),
+                    encoding="utf-8",
+                )
+                item["dd_documents"] = [
+                    {
+                        "doc_id": doc_id,
+                        "filename": filename,
+                        "report_type": report_type,
+                        "page_count": len(pages),
+                        "text_pages": sum(1 for _, t in pages if t),
+                        "uploaded_at": uploaded_at,
+                        "has_pdf": (comp_dir / f"{doc_id}.pdf").exists(),
+                    }
+                ]
+                changed = True
+            except Exception:
+                pass
+    if changed:
+        _save_state()
 
 
 def _run_target_and_store(company: str, ticker: str, sector: str) -> Dict[str, Any]:
@@ -197,6 +313,10 @@ def _run_target_and_store(company: str, ticker: str, sector: str) -> Dict[str, A
                 entry["review"] = prev["review"]
             if prev.get("dd_document") and not entry.get("dd_document"):
                 entry["dd_document"] = prev["dd_document"]
+            if prev.get("dd_documents") and not entry.get("dd_documents"):
+                entry["dd_documents"] = prev["dd_documents"]
+            if prev.get("dd_history") and not entry.get("dd_history"):
+                entry["dd_history"] = prev["dd_history"]
         _STATE[:] = [
             x for x in _STATE if x.get("company_name", "").lower() != company.lower()
         ]
@@ -256,6 +376,29 @@ class DashboardHandler(BaseHTTPRequestHandler):
             q = (qs.get("q") or [""])[0]
             results = search_companies(q, max_results=8)
             self._send_json({"results": results})
+            return
+
+        if parsed.path == "/api/dd/file":
+            qs = urllib.parse.parse_qs(parsed.query)
+            company = (qs.get("company") or [""])[0].strip()
+            doc_id = (qs.get("doc_id") or [""])[0].strip()
+            if not company or not doc_id:
+                self._send_json({"error": "Missing 'company' or 'doc_id'."}, status=400)
+                return
+            safe_id = Path(doc_id).name
+            pdf_path = _company_dd_dir(company) / f"{safe_id}.pdf"
+            if not pdf_path.exists():
+                self._send_json({"error": "Original PDF file not found."}, status=404)
+                return
+            meta = _load_dd_document(company, safe_id) or {}
+            fname = str(meta.get("filename") or f"{safe_id}.pdf").replace('"', "")
+            pdf_bytes = pdf_path.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/pdf")
+            self.send_header("Content-Disposition", f'inline; filename="{fname}"')
+            self.send_header("Content-Length", str(len(pdf_bytes)))
+            self.end_headers()
+            self.wfile.write(pdf_bytes)
             return
 
         if parsed.path == "/api/export/pptx":
@@ -355,6 +498,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 body = self._read_json_body()
                 company = (body.get("company") or "").strip()
                 filename = (body.get("filename") or "filing.pdf").strip()
+                report_type = (body.get("report_type") or "auto").strip()
                 pdf_b64 = (body.get("pdf_base64") or "").strip()
                 if not company or not pdf_b64:
                     self._send_json(
@@ -368,25 +512,63 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     self._send_json({"error": "Uploaded PDF is empty."}, status=400)
                     return
                 pages = extract_pdf_pages(pdf_bytes)
-                _save_dd_cache(company, filename, pages)
-                dd_doc = {
-                    "filename": filename,
-                    "page_count": len(pages),
-                    "text_pages": sum(1 for _, t in pages if t),
-                    "uploaded_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
-                }
+                doc_meta = _save_dd_document(company, filename, report_type, pdf_bytes, pages)
                 with _LOCK:
                     matched = None
                     for item in _STATE:
                         if item.get("company_name", "").lower() == company.lower():
-                            item["dd_document"] = dd_doc
+                            docs = list(item.get("dd_documents") or [])
+                            # Replace existing entry if same filename is re-uploaded
+                            for old in list(docs):
+                                if old.get("filename", "").lower() == filename.lower():
+                                    _delete_dd_document(company, str(old.get("doc_id", "")))
+                                    docs.remove(old)
+                            docs.append(doc_meta)
+                            item["dd_documents"] = docs
+                            item["dd_document"] = doc_meta
                             matched = item
                             break
                     if matched is None:
                         self._send_json({"error": f"Company '{company}' not found."}, status=404)
                         return
                     _save_state()
-                self._send_json({"dd_document": dd_doc, "items": _STATE})
+                self._send_json(
+                    {
+                        "dd_document": doc_meta,
+                        "dd_documents": matched["dd_documents"],
+                        "items": _STATE,
+                    }
+                )
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, status=500)
+            return
+
+        if parsed.path == "/api/dd/delete":
+            try:
+                body = self._read_json_body()
+                company = (body.get("company") or "").strip()
+                doc_id = (body.get("doc_id") or "").strip()
+                if not company or not doc_id:
+                    self._send_json({"error": "Provide 'company' and 'doc_id'."}, status=400)
+                    return
+                with _LOCK:
+                    matched = None
+                    for item in _STATE:
+                        if item.get("company_name", "").lower() == company.lower():
+                            docs = [
+                                d for d in (item.get("dd_documents") or [])
+                                if d.get("doc_id") != doc_id
+                            ]
+                            _delete_dd_document(company, doc_id)
+                            item["dd_documents"] = docs
+                            item["dd_document"] = docs[-1] if docs else None
+                            matched = item
+                            break
+                    if matched is None:
+                        self._send_json({"error": f"Company '{company}' not found."}, status=404)
+                        return
+                    _save_state()
+                self._send_json({"dd_documents": matched["dd_documents"], "items": _STATE})
             except Exception as exc:
                 self._send_json({"error": str(exc)}, status=500)
             return
@@ -396,24 +578,113 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 body = self._read_json_body()
                 company = (body.get("company") or "").strip()
                 question = (body.get("question") or "").strip()
+                requested_doc_id = (body.get("doc_id") or "ALL").strip()
                 if not company or not question:
                     self._send_json(
                         {"error": "Provide both 'company' and 'question'."}, status=400
                     )
                     return
-                cached = _load_dd_cache(company)
-                if not cached:
+
+                with _LOCK:
+                    target_item = next(
+                        (x for x in _STATE if x.get("company_name", "").lower() == company.lower()),
+                        None,
+                    )
+                if target_item is None:
+                    self._send_json({"error": f"Company '{company}' not found."}, status=404)
+                    return
+
+                meta_docs = list(target_item.get("dd_documents") or [])
+                loaded_docs: List[Dict[str, Any]] = []
+                if requested_doc_id.upper() == "ALL":
+                    for meta in meta_docs:
+                        cached = _load_dd_document(company, str(meta.get("doc_id", "")))
+                        if cached:
+                            loaded_docs.append(
+                                {
+                                    "doc_id": cached.get("doc_id", ""),
+                                    "filename": str(cached.get("filename") or meta.get("filename") or "filing.pdf"),
+                                    "report_type": str(cached.get("report_type") or meta.get("report_type") or "Financial Report"),
+                                    "pages": [(int(p), str(t)) for p, t in (cached.get("pages") or [])],
+                                }
+                            )
+                    scope_label = f"All Reports ({len(loaded_docs)})"
+                else:
+                    cached = _load_dd_document(company, requested_doc_id)
+                    if cached:
+                        fname = str(cached.get("filename") or "filing.pdf")
+                        loaded_docs.append(
+                            {
+                                "doc_id": cached.get("doc_id", requested_doc_id),
+                                "filename": fname,
+                                "report_type": str(cached.get("report_type") or "Financial Report"),
+                                "pages": [(int(p), str(t)) for p, t in (cached.get("pages") or [])],
+                            }
+                        )
+                        scope_label = fname
+                    else:
+                        scope_label = requested_doc_id
+
+                if not loaded_docs:
                     self._send_json(
-                        {"error": "No PDF report uploaded for this company yet."}, status=400
+                        {"error": "No saved PDF reports found for this company yet. Upload a PDF first."},
+                        status=400,
                     )
                     return
-                pages = [(int(p), str(t)) for p, t in (cached.get("pages") or [])]
-                result = answer_dd_question(
-                    company_name=company,
-                    filename=str(cached.get("filename") or "filing.pdf"),
-                    pages=pages,
-                    question=question,
-                )
+
+                if len(loaded_docs) >= 2:
+                    result = answer_dd_multi_question(
+                        company_name=company,
+                        docs=loaded_docs,
+                        question=question,
+                    )
+                else:
+                    single = loaded_docs[0]
+                    result = answer_dd_question(
+                        company_name=company,
+                        filename=single["filename"],
+                        pages=single["pages"],
+                        question=question,
+                    )
+                    result["mode"] = "single"
+                    result["doc_map"] = [
+                        {
+                            "doc": 1,
+                            "doc_id": single["doc_id"],
+                            "filename": single["filename"],
+                            "report_type": single["report_type"],
+                        }
+                    ]
+
+                asked_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+                history_entry = {
+                    "question": question,
+                    "scope_label": scope_label,
+                    "answer": result.get("answer", ""),
+                    "verified": bool(result.get("verified")),
+                    "engine": result.get("engine", ""),
+                    "mode": result.get("mode", "single"),
+                    "doc_map": result.get("doc_map") or [],
+                    "cited": result.get("cited") or [],
+                    "cited_pages": result.get("cited_pages") or [],
+                    "invalid": result.get("invalid") or [],
+                    "invalid_pages": result.get("invalid_pages") or [],
+                    "retrieved_pages": result.get("retrieved_pages") or [],
+                    "excerpts": result.get("excerpts") or [],
+                    "asked_at": asked_at,
+                }
+                with _LOCK:
+                    for item in _STATE:
+                        if item.get("company_name", "").lower() == company.lower():
+                            hist = list(item.get("dd_history") or [])
+                            hist.insert(0, history_entry)
+                            item["dd_history"] = hist[:6]
+                            break
+                    _save_state()
+
+                result["scope_label"] = scope_label
+                result["asked_at"] = asked_at
+                result["items"] = _STATE
                 self._send_json(result)
             except Exception as exc:
                 self._send_json({"error": str(exc)}, status=500)

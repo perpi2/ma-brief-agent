@@ -27,6 +27,9 @@ _SYNONYMS: Dict[str, List[str]] = {
     "debt": ["skuld", "net debt", "nettoskuld", "leverage", "cash flow", "kassaflöde", "dividend", "utdelning"],
     "guidance": ["outlook", "utsikter", "target", "targets", "finansiella mål", "financial targets", "2026", "2027"],
     "customer": ["customers", "kund", "kunder", "concentration", "segment", "geography", "region"],
+    "compare": ["jämför", "jämförelse", "change", "changed", "förändring", "utveckling", "hände", "hänt", "quarter", "kvartal", "ytd", "yoy", "trend"],
+    "jämför": ["compare", "change", "utveckling", "förändring", "kvartal", "årsredovisning", "senaste"],
+    "hänt": ["changed", "development", "utveckling", "förändring", "händelser", "events", "quarter", "kvartal"],
 }
 
 _STOPWORDS = {
@@ -36,6 +39,7 @@ _STOPWORDS = {
 }
 
 PAGE_CITATION_RE = re.compile(r"\[p\.\s*(\d+)\]", re.IGNORECASE)
+MULTI_CITATION_RE = re.compile(r"\[Doc\s*(\d+)\s*,\s*p\.\s*(\d+)\]", re.IGNORECASE)
 
 
 def extract_pdf_pages(pdf_bytes: bytes) -> List[Tuple[int, str]]:
@@ -115,6 +119,36 @@ def verify_page_citations(answer_text: str, retrieved_page_nums: List[int]) -> D
         "verified": len(invalid) == 0 and len(cited) > 0,
         "cited_pages": cited,
         "invalid_pages": invalid,
+    }
+
+
+def verify_multi_doc_citations(
+    answer_text: str,
+    retrieved_by_doc: Dict[int, List[int]],
+) -> Dict[str, Any]:
+    """Verify that every [Doc K, p. N] citation maps to an actual retrieved doc and page."""
+    seen: set[Tuple[int, int]] = set()
+    cited: List[Dict[str, int]] = []
+    invalid: List[Dict[str, int]] = []
+    for m in MULTI_CITATION_RE.finditer(answer_text):
+        doc_idx = int(m.group(1))
+        page_num = int(m.group(2))
+        pair = (doc_idx, page_num)
+        if pair in seen:
+            continue
+        seen.add(pair)
+        entry = {"doc": doc_idx, "page": page_num}
+        valid_pages = set(retrieved_by_doc.get(doc_idx) or [])
+        if doc_idx in retrieved_by_doc and page_num in valid_pages:
+            cited.append(entry)
+        else:
+            invalid.append(entry)
+    cited.sort(key=lambda x: (x["doc"], x["page"]))
+    invalid.sort(key=lambda x: (x["doc"], x["page"]))
+    return {
+        "verified": len(invalid) == 0 and len(cited) > 0,
+        "cited": cited,
+        "invalid": invalid,
     }
 
 
@@ -212,5 +246,166 @@ def answer_dd_question(
         "invalid_pages": check["invalid_pages"],
         "verified": check["verified"],
         "total_pages": len(pages),
+        "excerpts": excerpts,
+    }
+
+
+def _call_gemini_multi_dd(
+    company_name: str,
+    doc_entries: List[Dict[str, Any]],
+    question: str,
+    api_key: str,
+    model: str = DEFAULT_GEMINI_MODEL,
+) -> str:
+    blocks: List[str] = []
+    for entry in doc_entries:
+        doc_idx = entry["doc"]
+        fname = entry["filename"]
+        rtype = entry["report_type"]
+        for pnum, text in entry["selected_pages"]:
+            trimmed = text[:2800]
+            blocks.append(f"=== [Doc {doc_idx}] {fname} ({rtype}) — PAGE {pnum} ===\n{trimmed}")
+    context = "\n\n".join(blocks)
+
+    doc_summary = "\n".join(
+        f"- [Doc {e['doc']}] {e['filename']} ({e['report_type']})" for e in doc_entries
+    )
+    prompt = (
+        f"You are an M&A due diligence analyst comparing multiple filings for {company_name}.\n\n"
+        f"DOCUMENTS:\n{doc_summary}\n\n"
+        f"USER QUESTION: {question}\n\n"
+        "STRICT RULES:\n"
+        "1. Rely ONLY on the extracted report pages below. Never invent numbers.\n"
+        "2. Explicitly compare across the documents and highlight what changed / happened up to the latest report "
+        "(growth, margins, risks, balance sheet, goodwill/impairment, outlook/guidance).\n"
+        "3. Cite EVERY factual claim or figure with the exact document and page using the format [Doc 1, p. 34] or [Doc 2, p. 8].\n"
+        "4. Reply in the same language as the user's question (Swedish if asked in Swedish, English if asked in English).\n"
+        "5. Format lists using '- ' Markdown bullets (not '* ') and bold key figures.\n\n"
+        f"EXTRACTED FILING PAGES:\n{context}\n"
+    )
+
+    endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 0.15},
+    }
+    req = urllib.request.Request(
+        endpoint,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=40) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Gemini API HTTP {exc.code}: {detail}") from exc
+
+    candidates = data.get("candidates") or []
+    if not candidates:
+        raise RuntimeError("Gemini API returned no candidates.")
+    parts = candidates[0].get("content", {}).get("parts") or []
+    text = "".join(p.get("text", "") for p in parts).strip()
+    if not text:
+        raise RuntimeError("Gemini API returned empty text.")
+    return text
+
+
+def answer_dd_multi_question(
+    company_name: str,
+    docs: List[Dict[str, Any]],
+    question: str,
+    api_key: Optional[str] = None,
+    top_k_per_doc: int = 4,
+) -> Dict[str, Any]:
+    """Answer a Due Diligence question across one or multiple saved PDF reports."""
+    if not docs:
+        raise ValueError("At least one document is required.")
+
+    if len(docs) == 1:
+        single = docs[0]
+        res = answer_dd_question(
+            company_name=company_name,
+            filename=single["filename"],
+            pages=single["pages"],
+            question=question,
+            api_key=api_key,
+            top_k=6,
+        )
+        res["mode"] = "single"
+        res["doc_map"] = [
+            {
+                "doc": 1,
+                "doc_id": single.get("doc_id", ""),
+                "filename": single["filename"],
+                "report_type": single.get("report_type", "Financial Report"),
+            }
+        ]
+        return res
+
+    doc_entries: List[Dict[str, Any]] = []
+    doc_map: List[Dict[str, Any]] = []
+    retrieved_by_doc: Dict[int, List[int]] = {}
+    excerpts: List[Dict[str, Any]] = []
+
+    for idx, d in enumerate(docs, start=1):
+        selected = retrieve_relevant_pages(d["pages"], question, top_k=top_k_per_doc)
+        pnums = [p for p, _ in selected]
+        doc_entries.append(
+            {
+                "doc": idx,
+                "doc_id": d.get("doc_id", ""),
+                "filename": d["filename"],
+                "report_type": d.get("report_type", "Financial Report"),
+                "selected_pages": selected,
+            }
+        )
+        doc_map.append(
+            {
+                "doc": idx,
+                "doc_id": d.get("doc_id", ""),
+                "filename": d["filename"],
+                "report_type": d.get("report_type", "Financial Report"),
+            }
+        )
+        retrieved_by_doc[idx] = pnums
+        for pnum, text in selected:
+            excerpts.append(
+                {
+                    "doc": idx,
+                    "filename": d["filename"],
+                    "page": pnum,
+                    "snippet": text[:500].strip(),
+                }
+            )
+
+    key = api_key or os.environ.get("GEMINI_API_KEY")
+    if key:
+        answer = _call_gemini_multi_dd(company_name, doc_entries, question, key)
+        engine = f"gemini-api ({DEFAULT_GEMINI_MODEL})"
+    else:
+        lines = [
+            f"Top matching excerpts across **{len(docs)} reports** (set `GEMINI_API_KEY` in `.env` for AI comparison):"
+        ]
+        for entry in doc_entries:
+            doc_idx = entry["doc"]
+            lines.append(f"\n### Doc {doc_idx}: {entry['filename']} ({entry['report_type']})")
+            for pnum, text in entry["selected_pages"][:2]:
+                snippet = text[:280].replace("\n", " ").strip()
+                lines.append(f"- {snippet}... [Doc {doc_idx}, p. {pnum}]")
+        answer = "\n".join(lines)
+        engine = "keyword-fallback"
+
+    check = verify_multi_doc_citations(answer, retrieved_by_doc)
+    return {
+        "mode": "compare",
+        "answer": answer,
+        "engine": engine,
+        "doc_map": doc_map,
+        "retrieved_by_doc": retrieved_by_doc,
+        "cited": check["cited"],
+        "invalid": check["invalid"],
+        "verified": check["verified"],
         "excerpts": excerpts,
     }
