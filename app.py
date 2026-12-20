@@ -20,7 +20,7 @@ from ma_brief_agent.pdf_dd import (
     answer_dd_question,
     extract_pdf_pages,
 )
-from ma_brief_agent.pptx_export import build_tear_sheet_pptx
+from ma_brief_agent.pptx_export import build_pitch_deck_pptx, build_tear_sheet_pptx
 from ma_brief_agent.renderer import (
     render_dashboard_html,
     slugify,
@@ -31,6 +31,7 @@ from main import process_target
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_CSV = BASE_DIR / "data" / "swedish_targets.csv"
+TEMPLATE_PPTX = BASE_DIR / "templates" / "corporate_template.pptx"
 OUTPUT_DIR = BASE_DIR / "output"
 DD_CACHE_DIR = OUTPUT_DIR / "dd_cache"
 STATE_FILE = OUTPUT_DIR / "pipeline_state.json"
@@ -405,6 +406,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             try:
                 qs = urllib.parse.parse_qs(parsed.query)
                 company = (qs.get("company") or [""])[0].strip()
+                mode = (qs.get("mode") or ["deck"])[0].strip().lower()
                 if not company:
                     self._send_json({"error": "Missing 'company' query parameter."}, status=400)
                     return
@@ -416,8 +418,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 if target_item is None:
                     self._send_json({"error": f"Company '{company}' not found."}, status=404)
                     return
-                pptx_bytes = build_tear_sheet_pptx(target_item)
-                filename = f"{slugify(company)}_tear_sheet.pptx"
+                tpl = TEMPLATE_PPTX if TEMPLATE_PPTX.exists() else None
+                if mode == "tearsheet":
+                    pptx_bytes = build_tear_sheet_pptx(target_item, template_path=tpl)
+                    filename = f"{slugify(company)}_tear_sheet.pptx"
+                else:
+                    pptx_bytes = build_pitch_deck_pptx(target_item, template_path=tpl)
+                    filename = f"{slugify(company)}_pitch_deck.pptx"
                 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
                 (OUTPUT_DIR / filename).write_bytes(pptx_bytes)
 

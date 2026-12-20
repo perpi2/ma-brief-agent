@@ -1345,15 +1345,20 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
         links.push(`<a class="report-btn" href="https://finance.yahoo.com/quote/${encodeURIComponent(row.ticker)}/financials" target="_blank" rel="noopener">📊 Financials (Yahoo) ↗</a>`);
       }
       if (IS_LIVE_APP) {
-        links.push(`<button type="button" class="report-btn pptx-btn" id="exportPptxBtn">📽 Export 1-Slide PPTX ⬇</button>`);
+        links.push(`<button type="button" class="report-btn pptx-btn" id="exportDeckBtn">📽 Export 4-Slide Pitch Deck ⬇</button>`);
+        links.push(`<button type="button" class="report-btn" id="exportTearBtn" style="cursor:pointer;font-family:inherit;">📄 1-Slide Tear Sheet ⬇</button>`);
       }
       document.getElementById("drawerLinks").innerHTML = links.length ? `<div class="report-links">${links.join("")}</div>` : "";
       const pptxStatus = document.getElementById("pptxStatus");
       pptxStatus.style.display = "none";
       pptxStatus.textContent = "";
-      const pptxBtn = document.getElementById("exportPptxBtn");
-      if (pptxBtn) {
-        pptxBtn.addEventListener("click", () => exportPptxForCompany(row.company_name, pptxBtn, pptxStatus));
+      const deckBtn = document.getElementById("exportDeckBtn");
+      if (deckBtn) {
+        deckBtn.addEventListener("click", () => exportPptxForCompany(row.company_name, deckBtn, pptxStatus, "deck"));
+      }
+      const tearBtn = document.getElementById("exportTearBtn");
+      if (tearBtn) {
+        tearBtn.addEventListener("click", () => exportPptxForCompany(row.company_name, tearBtn, pptxStatus, "tearsheet"));
       }
 
       document.getElementById("drawerSparkline").innerHTML = renderSparklineSvg(row.sparkline, row.sparkline_dates, row.currency, retVal === null || retVal >= 0);
@@ -1363,13 +1368,14 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
       document.getElementById("drawerBackdrop").classList.add("open");
     }
 
-    async function exportPptxForCompany(companyName, btn, statusEl) {
+    async function exportPptxForCompany(companyName, btn, statusEl, mode = "deck") {
       btn.disabled = true;
       statusEl.style.display = "block";
       statusEl.style.color = "#0284c7";
-      statusEl.textContent = "Generating 1-slide PowerPoint Tear Sheet...";
+      const label = mode === "tearsheet" ? "1-slide Tear Sheet" : "4-slide M&A Pitch Deck";
+      statusEl.textContent = `Generating ${label}...`;
       try {
-        const resp = await fetch(`/api/export/pptx?company=${encodeURIComponent(companyName)}`);
+        const resp = await fetch(`/api/export/pptx?company=${encodeURIComponent(companyName)}&mode=${encodeURIComponent(mode)}`);
         if (!resp.ok) {
           let errMsg = resp.statusText;
           try {
@@ -1384,14 +1390,15 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         const slug = companyName.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "target";
+        const suffix = mode === "tearsheet" ? "tear_sheet" : "pitch_deck";
         a.href = url;
-        a.download = `${slug}_tear_sheet.pptx`;
+        a.download = `${slug}_${suffix}.pptx`;
         document.body.appendChild(a);
         a.click();
         a.remove();
         URL.revokeObjectURL(url);
         statusEl.style.color = "#15803d";
-        statusEl.textContent = `Downloaded ${slug}_tear_sheet.pptx (also saved in output/).`;
+        statusEl.textContent = `Downloaded ${slug}_${suffix}.pptx (also saved in output/).`;
       } catch (err) {
         statusEl.style.color = "#b91c1c";
         statusEl.textContent = `Export error: ${err}`;

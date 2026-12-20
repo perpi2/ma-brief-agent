@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import tempfile
 import unittest
 from pathlib import Path
@@ -146,6 +147,8 @@ class TestMABriefPipeline(unittest.TestCase):
 
     @unittest.skipUnless(importlib.util.find_spec("pptx"), "python-pptx not installed")
     def test_pptx_tear_sheet_export_smoke(self) -> None:
+        from pptx import Presentation
+
         from ma_brief_agent.pptx_export import build_tear_sheet_pptx
 
         dossier = build_demo_dossier()
@@ -160,6 +163,8 @@ class TestMABriefPipeline(unittest.TestCase):
                 "price": "384.50",
                 "currency": "SEK",
                 "return_1y_pct": "18.4",
+                "week52_low": 310.0,
+                "week52_high": 415.0,
                 "market_cap": "37.6B SEK",
                 "revenue": "6.8B SEK",
                 "ebitda": "2.1B SEK",
@@ -174,6 +179,67 @@ class TestMABriefPipeline(unittest.TestCase):
         )
         self.assertTrue(pptx_bytes.startswith(b"PK"))
         self.assertGreater(len(pptx_bytes), 5000)
+        prs = Presentation(io.BytesIO(pptx_bytes))
+        self.assertEqual(len(prs.slides), 1)
+        self.assertTrue(any(shape.has_table for shape in prs.slides[0].shapes))
+
+    @unittest.skipUnless(importlib.util.find_spec("pptx"), "python-pptx not installed")
+    def test_pptx_pitch_deck_multi_slide_export(self) -> None:
+        from pptx import Presentation
+
+        from ma_brief_agent.pptx_export import build_pitch_deck_pptx
+
+        dossier = build_demo_dossier()
+        analysis = generate_deterministic_analysis(dossier)
+        report = verify_analysis(analysis, dossier)
+        md = render_markdown_brief(dossier, analysis, report, "deterministic-fallback")
+        deck_bytes = build_pitch_deck_pptx(
+            {
+                "company_name": dossier.company_name,
+                "ticker": dossier.ticker,
+                "exchange": "Nasdaq Stockholm Large Cap",
+                "sector": dossier.sector,
+                "price": "384.50",
+                "currency": "SEK",
+                "return_1y_pct": "18.4",
+                "week52_low": 310.0,
+                "week52_high": 415.0,
+                "market_cap": "37.6B SEK",
+                "revenue": "6.8B SEK",
+                "ebitda": "2.1B SEK",
+                "ebitda_margin_pct": 30.9,
+                "ev_to_ebitda": 16.8,
+                "sources_found": len(dossier.sources),
+                "citations_used": len(report.cited_indices),
+                "verification_status": "PASS",
+                "brief_markdown": md,
+                "sparkline": dossier.financials.sparkline,
+                "sparkline_dates": dossier.financials.sparkline_dates,
+                "dd_documents": [{"report_type": "Annual Report", "filename": "mycronic_ar_2025.pdf"}],
+                "dd_history": [
+                    {
+                        "question": "Recurring revenue split?",
+                        "answer": "Aftermarket accounted for 38% of net sales [p. 14].",
+                        "verified": True,
+                    }
+                ],
+                "review": {
+                    "status": "IN_PROGRESS",
+                    "reviewer": "Per Pettersson Ihse",
+                    "updated_at": "2026-12-20 22:00 UTC",
+                    "checks": [True, False, True],
+                    "notes": ["Reconciled with FY25 AR.", "", "All URLs verified."],
+                    "links": ["https://example.com/ar25", "", ""],
+                },
+            }
+        )
+        self.assertTrue(deck_bytes.startswith(b"PK"))
+        prs = Presentation(io.BytesIO(deck_bytes))
+        self.assertEqual(len(prs.slides), 4)
+        table_count = sum(
+            1 for slide in prs.slides for shape in slide.shapes if shape.has_table
+        )
+        self.assertGreaterEqual(table_count, 3)
 
 
 if __name__ == "__main__":
