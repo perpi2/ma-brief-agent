@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import csv
+import json
 import re
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from .models import CompanyDossier, VerificationReport
 
@@ -86,3 +87,458 @@ def write_pipeline_summary_csv(output_dir: Path, rows: List[Dict[str, str]]) -> 
         writer.writeheader()
         writer.writerows(rows)
     return path
+
+
+def write_html_dashboard(
+    output_dir: Path,
+    rows: List[Dict[str, str]],
+    briefs_by_company: Optional[Dict[str, str]] = None,
+) -> Path:
+    """Generate a self-contained interactive executive HTML dashboard for the M&A pipeline."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    path = output_dir / "dashboard.html"
+    payload = []
+    briefs = briefs_by_company or {}
+    for row in rows:
+        item = dict(row)
+        item["sources_found"] = int(row.get("sources_found") or 0)
+        item["citations_used"] = int(row.get("citations_used") or 0)
+        item["brief_markdown"] = briefs.get(row.get("company_name", ""), "")
+        payload.append(item)
+
+    data_json = json.dumps(payload, ensure_ascii=False)
+    html = _DASHBOARD_TEMPLATE.replace("__PIPELINE_DATA__", data_json)
+    path.write_text(html, encoding="utf-8")
+    return path
+
+
+_DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>M&amp;A Target Screening Dashboard</title>
+  <style>
+    :root {
+      --bg: #f4f6f9;
+      --card: #ffffff;
+      --navy: #0f2537;
+      --accent: #0077b6;
+      --accent-soft: #e0f2fe;
+      --pass: #15803d;
+      --pass-bg: #dcfce7;
+      --review: #b91c1c;
+      --review-bg: #fee2e2;
+      --text: #1e293b;
+      --muted: #64748b;
+      --border: #e2e8f0;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    header {
+      background: var(--navy);
+      color: #fff;
+      padding: 20px 32px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    header h1 { font-size: 20px; font-weight: 600; letter-spacing: 0.2px; }
+    header p { font-size: 13px; color: #cbd5e1; margin-top: 2px; }
+    .badge-header {
+      background: rgba(255,255,255,0.12);
+      padding: 6px 12px;
+      border-radius: 6px;
+      font-size: 12px;
+      color: #e2e8f0;
+    }
+    main { max-width: 1280px; margin: 24px auto; padding: 0 24px 48px; }
+    .controls {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      align-items: center;
+      margin-bottom: 20px;
+    }
+    .btn-group { display: flex; gap: 6px; }
+    .filter-btn {
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      padding: 7px 14px;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .filter-btn:hover { border-color: var(--accent); }
+    .filter-btn.active { background: var(--navy); color: #fff; border-color: var(--navy); }
+    select {
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      padding: 7px 12px;
+      border-radius: 6px;
+      font-size: 13px;
+      min-width: 240px;
+    }
+    .kpis {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 16px;
+      margin-bottom: 20px;
+    }
+    .kpi-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px 20px;
+    }
+    .kpi-label { font-size: 12px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); }
+    .kpi-value { font-size: 28px; font-weight: 700; margin-top: 6px; color: var(--navy); }
+    .kpi-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1.6fr;
+      gap: 16px;
+      margin-bottom: 20px;
+    }
+    @media (max-width: 900px) { .grid-2 { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 20px;
+    }
+    .card h2 { font-size: 15px; font-weight: 600; margin-bottom: 14px; color: var(--navy); }
+    .donut-wrap { display: flex; align-items: center; gap: 24px; justify-content: center; padding: 8px 0; }
+    .donut {
+      width: 148px;
+      height: 148px;
+      border-radius: 50%;
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .donut-hole {
+      width: 92px;
+      height: 92px;
+      border-radius: 50%;
+      background: var(--card);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+      font-size: 20px;
+      color: var(--navy);
+    }
+    .donut-hole span { font-size: 11px; font-weight: 500; color: var(--muted); }
+    .legend { display: flex; flex-direction: column; gap: 10px; font-size: 13px; }
+    .legend-item { display: flex; align-items: center; gap: 8px; }
+    .dot { width: 10px; height: 10px; border-radius: 50%; }
+    .bar-row { margin-bottom: 12px; }
+    .bar-header { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 4px; }
+    .bar-track { background: #f1f5f9; border-radius: 4px; height: 10px; overflow: hidden; margin-bottom: 3px; }
+    .bar-fill-src { background: #38bdf8; height: 100%; border-radius: 4px; }
+    .bar-fill-cit { background: #0f4c81; height: 100%; border-radius: 4px; }
+    .bar-legend { display: flex; gap: 16px; font-size: 12px; color: var(--muted); margin-bottom: 12px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th {
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 2px solid var(--border);
+      color: var(--muted);
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+    }
+    td { padding: 11px 12px; border-bottom: 1px solid var(--border); }
+    tbody tr { cursor: pointer; transition: background 0.12s; }
+    tbody tr:hover { background: #f8fafc; }
+    .pill {
+      display: inline-block;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .pill-pass { background: var(--pass-bg); color: var(--pass); }
+    .pill-review { background: var(--review-bg); color: var(--review); }
+    .drawer-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 37, 55, 0.45);
+      display: none;
+      justify-content: flex-end;
+      z-index: 50;
+    }
+    .drawer-backdrop.open { display: flex; }
+    .drawer {
+      background: #fff;
+      width: min(620px, 94vw);
+      height: 100%;
+      padding: 24px 28px;
+      overflow-y: auto;
+      box-shadow: -8px 0 28px rgba(0,0,0,0.15);
+    }
+    .drawer-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 14px;
+      margin-bottom: 16px;
+    }
+    .close-btn {
+      background: none;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 5px 10px;
+      cursor: pointer;
+      font-size: 13px;
+    }
+    .brief-pre {
+      white-space: pre-wrap;
+      font-family: inherit;
+      font-size: 13.5px;
+      line-height: 1.6;
+      color: var(--text);
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 16px;
+      margin-bottom: 16px;
+    }
+    .checklist label {
+      display: flex;
+      gap: 8px;
+      align-items: flex-start;
+      font-size: 13px;
+      margin-bottom: 8px;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>M&amp;A Target Screening &amp; Intelligence Dashboard</h1>
+      <p>Automated API Collection &bull; Source-Grounded Synthesis &bull; Citation Verification Gate</p>
+    </div>
+    <div class="badge-header">ma-brief-agent &bull; Executive Preview</div>
+  </header>
+
+  <main>
+    <div class="controls">
+      <div class="btn-group" id="statusFilters">
+        <button class="filter-btn active" data-status="ALL">All Statuses</button>
+        <button class="filter-btn" data-status="PASS">Verified (PASS)</button>
+        <button class="filter-btn" data-status="NEEDS_REVIEW">Needs Review</button>
+      </div>
+      <select id="sectorFilter">
+        <option value="ALL">All Sectors</option>
+      </select>
+    </div>
+
+    <div class="kpis">
+      <div class="kpi-card">
+        <div class="kpi-label">Targets Screened</div>
+        <div class="kpi-value" id="kpiTotal">0</div>
+        <div class="kpi-sub">Active companies in current view</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Verified Ready (PASS)</div>
+        <div class="kpi-value" id="kpiPass" style="color: var(--pass);">0</div>
+        <div class="kpi-sub" id="kpiPassPct">0% passed automated citation check</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Avg. Sources / Target</div>
+        <div class="kpi-value" id="kpiAvgSources">0.0</div>
+        <div class="kpi-sub">External API sources retrieved</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Avg. Citations Used</div>
+        <div class="kpi-value" id="kpiAvgCit">0.0</div>
+        <div class="kpi-sub">Grounded claims verified by verifier.py</div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h2>Quality Gate Status</h2>
+        <div class="donut-wrap">
+          <div class="donut" id="donutChart">
+            <div class="donut-hole"><div id="donutPct">0%</div><span>PASS</span></div>
+          </div>
+          <div class="legend" id="donutLegend"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Sources vs. Citations by Target</h2>
+        <div class="bar-legend">
+          <span><span class="dot" style="display:inline-block;background:#38bdf8;margin-right:5px;"></span>Sources Found</span>
+          <span><span class="dot" style="display:inline-block;background:#0f4c81;margin-right:5px;"></span>Citations Used</span>
+        </div>
+        <div id="barChart"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>M&amp;A Pipeline Overview <span style="font-weight:400;font-size:12px;color:var(--muted);">(Click any row to inspect brief &amp; review checklist)</span></h2>
+      <table>
+        <thead>
+          <tr>
+            <th>Company</th>
+            <th>Ticker</th>
+            <th>Sector</th>
+            <th>Status</th>
+            <th>Sources</th>
+            <th>Citations</th>
+            <th>Engine</th>
+          </tr>
+        </thead>
+        <tbody id="tableBody"></tbody>
+      </table>
+    </div>
+  </main>
+
+  <div class="drawer-backdrop" id="drawerBackdrop">
+    <div class="drawer">
+      <div class="drawer-top">
+        <div>
+          <h2 id="drawerTitle" style="font-size:18px;color:var(--navy);"></h2>
+          <p id="drawerMeta" style="font-size:12px;color:var(--muted);margin-top:3px;"></p>
+        </div>
+        <button class="close-btn" id="closeDrawer">Close</button>
+      </div>
+      <div class="brief-pre" id="drawerBrief"></div>
+      <div class="checklist">
+        <h3 style="font-size:14px;color:var(--navy);margin-bottom:10px;">Mandatory Human Review Checklist</h3>
+        <label><input type="checkbox" /> Cross-check financial figures &amp; ownership against primary filings (10-K / Annual Report).</label>
+        <label><input type="checkbox" /> Confirm strategic overlap with relevant Business Area leaders.</label>
+        <label><input type="checkbox" /> Verify all cited external URLs are current and authoritative.</label>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const DATA = __PIPELINE_DATA__;
+    let activeStatus = "ALL";
+    let activeSector = "ALL";
+
+    const sectorSelect = document.getElementById("sectorFilter");
+    [...new Set(DATA.map(d => d.sector).filter(Boolean))].sort().forEach(sec => {
+      const opt = document.createElement("option");
+      opt.value = sec;
+      opt.textContent = sec;
+      sectorSelect.appendChild(opt);
+    });
+
+    document.querySelectorAll("#statusFilters .filter-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("#statusFilters .filter-btn").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        activeStatus = btn.dataset.status;
+        render();
+      });
+    });
+
+    sectorSelect.addEventListener("change", () => {
+      activeSector = sectorSelect.value;
+      render();
+    });
+
+    function openDrawer(row) {
+      document.getElementById("drawerTitle").textContent = row.company_name;
+      document.getElementById("drawerMeta").textContent =
+        `${row.ticker || "Private"} • ${row.sector || "N/A"} • Status: ${row.verification_status} • ${row.brief_path}`;
+      document.getElementById("drawerBrief").textContent =
+        row.brief_markdown || `Brief file path: ${row.brief_path}\n\nRun the pipeline for ${row.company_name} to view the full generated brief here.`;
+      document.querySelectorAll(".checklist input").forEach(cb => cb.checked = false);
+      document.getElementById("drawerBackdrop").classList.add("open");
+    }
+
+    document.getElementById("closeDrawer").addEventListener("click", () => {
+      document.getElementById("drawerBackdrop").classList.remove("open");
+    });
+    document.getElementById("drawerBackdrop").addEventListener("click", e => {
+      if (e.target.id === "drawerBackdrop") e.target.classList.remove("open");
+    });
+
+    function render() {
+      const rows = DATA.filter(d =>
+        (activeStatus === "ALL" || d.verification_status === activeStatus) &&
+        (activeSector === "ALL" || d.sector === activeSector)
+      );
+
+      const total = rows.length;
+      const passCount = rows.filter(r => r.verification_status === "PASS").length;
+      const reviewCount = total - passCount;
+      const passPct = total ? Math.round((passCount / total) * 100) : 0;
+      const avgSrc = total ? (rows.reduce((s, r) => s + r.sources_found, 0) / total).toFixed(1) : "0.0";
+      const avgCit = total ? (rows.reduce((s, r) => s + r.citations_used, 0) / total).toFixed(1) : "0.0";
+
+      document.getElementById("kpiTotal").textContent = total;
+      document.getElementById("kpiPass").textContent = passCount;
+      document.getElementById("kpiPassPct").textContent = `${passPct}% passed automated citation check`;
+      document.getElementById("kpiAvgSources").textContent = avgSrc;
+      document.getElementById("kpiAvgCit").textContent = avgCit;
+
+      const donut = document.getElementById("donutChart");
+      donut.style.background = total
+        ? `conic-gradient(#16a34a 0% ${passPct}%, #dc2626 ${passPct}% 100%)`
+        : "#e2e8f0";
+      document.getElementById("donutPct").textContent = `${passPct}%`;
+      document.getElementById("donutLegend").innerHTML = `
+        <div class="legend-item"><span class="dot" style="background:#16a34a;"></span><strong>PASS:</strong> ${passCount} (${passPct}%)</div>
+        <div class="legend-item"><span class="dot" style="background:#dc2626;"></span><strong>NEEDS_REVIEW:</strong> ${reviewCount} (${total ? 100 - passPct : 0}%)</div>
+      `;
+
+      const maxVal = Math.max(1, ...rows.map(r => Math.max(r.sources_found, r.citations_used)));
+      document.getElementById("barChart").innerHTML = rows.map(r => `
+        <div class="bar-row">
+          <div class="bar-header">
+            <strong>${r.company_name}</strong>
+            <span style="color:var(--muted);">${r.sources_found} sources / ${r.citations_used} cited</span>
+          </div>
+          <div class="bar-track"><div class="bar-fill-src" style="width:${(r.sources_found / maxVal) * 100}%"></div></div>
+          <div class="bar-track"><div class="bar-fill-cit" style="width:${(r.citations_used / maxVal) * 100}%"></div></div>
+        </div>
+      `).join("");
+
+      const tbody = document.getElementById("tableBody");
+      tbody.innerHTML = "";
+      rows.forEach(r => {
+        const tr = document.createElement("tr");
+        const pillClass = r.verification_status === "PASS" ? "pill-pass" : "pill-review";
+        tr.innerHTML = `
+          <td><strong>${r.company_name}</strong></td>
+          <td>${r.ticker || "—"}</td>
+          <td>${r.sector || "—"}</td>
+          <td><span class="pill ${pillClass}">${r.verification_status}</span></td>
+          <td>${r.sources_found}</td>
+          <td>${r.citations_used}</td>
+          <td style="color:var(--muted);font-size:12px;">${r.engine}</td>
+        `;
+        tr.addEventListener("click", () => openDrawer(r));
+        tbody.appendChild(tr);
+      });
+    }
+
+    render();
+  </script>
+</body>
+</html>
+"""
+

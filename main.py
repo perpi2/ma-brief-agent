@@ -7,7 +7,12 @@ from typing import Dict, List, Optional
 
 from ma_brief_agent.analyzer import analyze_dossier
 from ma_brief_agent.fetchers import build_company_dossier, build_demo_dossier
-from ma_brief_agent.renderer import render_markdown_brief, write_brief, write_pipeline_summary_csv
+from ma_brief_agent.renderer import (
+    render_markdown_brief,
+    write_brief,
+    write_html_dashboard,
+    write_pipeline_summary_csv,
+)
 from ma_brief_agent.verifier import verify_analysis
 
 
@@ -18,7 +23,7 @@ def process_target(
     sector: Optional[str] = None,
     use_llm: bool = True,
     demo: bool = False,
-) -> Dict[str, str]:
+) -> tuple[Dict[str, str], str]:
     dossier = (
         build_demo_dossier(company_name=company_name, ticker=ticker or "TRMB", sector=sector or "Industrial Tech")
         if demo
@@ -29,7 +34,7 @@ def process_target(
     final_md = render_markdown_brief(dossier, analysis_md, verification, mode_label)
     brief_path = write_brief(output_dir, company_name, final_md)
 
-    return {
+    row = {
         "company_name": company_name,
         "ticker": ticker or "",
         "sector": sector or "",
@@ -39,6 +44,7 @@ def process_target(
         "engine": mode_label,
         "brief_path": str(brief_path),
     }
+    return row, final_md
 
 
 def main() -> None:
@@ -62,13 +68,16 @@ def main() -> None:
 
     use_llm = not args.no_llm
     summary_rows: List[Dict[str, str]] = []
+    briefs_by_company: Dict[str, str] = {}
 
     if args.demo:
-        row = process_target("Trimble Inc.", args.output, ticker="TRMB", sector="Geospatial & Industrial Tech", use_llm=use_llm, demo=True)
+        row, brief_md = process_target("Trimble Inc.", args.output, ticker="TRMB", sector="Geospatial & Industrial Tech", use_llm=use_llm, demo=True)
         summary_rows.append(row)
+        briefs_by_company[row["company_name"]] = brief_md
     elif args.company:
-        row = process_target(args.company, args.output, ticker=args.ticker, sector=args.sector, use_llm=use_llm)
+        row, brief_md = process_target(args.company, args.output, ticker=args.ticker, sector=args.sector, use_llm=use_llm)
         summary_rows.append(row)
+        briefs_by_company[row["company_name"]] = brief_md
     elif args.batch:
         with args.batch.open("r", encoding="utf-8") as fh:
             reader = csv.DictReader(fh)
@@ -76,7 +85,7 @@ def main() -> None:
                 name = (rec.get("company") or "").strip()
                 if not name:
                     continue
-                row = process_target(
+                row, brief_md = process_target(
                     company_name=name,
                     output_dir=args.output,
                     ticker=(rec.get("ticker") or "").strip() or None,
@@ -84,9 +93,13 @@ def main() -> None:
                     use_llm=use_llm,
                 )
                 summary_rows.append(row)
+                briefs_by_company[row["company_name"]] = brief_md
 
     csv_path = write_pipeline_summary_csv(args.output, summary_rows)
-    print(f"Processed {len(summary_rows)} target(s). Summary written to: {csv_path}")
+    html_path = write_html_dashboard(args.output, summary_rows, briefs_by_company)
+    print(f"Processed {len(summary_rows)} target(s).")
+    print(f" - CSV summary:    {csv_path}")
+    print(f" - HTML dashboard: {html_path}")
     for r in summary_rows:
         print(f" - {r['company_name']}: {r['verification_status']} ({r['sources_found']} sources) -> {r['brief_path']}")
 
