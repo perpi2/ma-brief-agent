@@ -6,11 +6,88 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from .models import CompanyDossier, FinancialSnapshot, SourceItem
 
-USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) MA-Brief-Agent/1.1"
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) MA-Brief-Agent/1.2"
+
+_FALLBACK_COMPANIES: List[Dict[str, str]] = [
+    {"company": "Hexagon AB", "ticker": "HEXA-B.ST", "sector": "Measurement & Digital Reality", "exchange": "STO"},
+    {"company": "Mycronic", "ticker": "MYCR.ST", "sector": "High-Precision Production Equipment", "exchange": "STO"},
+    {"company": "HMS Networks", "ticker": "HMS.ST", "sector": "Industrial ICT & Automation", "exchange": "STO"},
+    {"company": "Addnode Group", "ticker": "ANOD-B.ST", "sector": "Digital Solutions & CAD/PLM Software", "exchange": "STO"},
+    {"company": "Lagercrantz Group", "ticker": "LAGR-B.ST", "sector": "Niche Industrial Tech", "exchange": "STO"},
+    {"company": "Indutrade", "ticker": "INDT.ST", "sector": "Industrial Technology", "exchange": "STO"},
+    {"company": "Atlas Copco", "ticker": "ATCO-A.ST", "sector": "Industrial Machinery", "exchange": "STO"},
+    {"company": "Sandvik", "ticker": "SAND.ST", "sector": "Mining & Machining Solutions", "exchange": "STO"},
+    {"company": "ABB", "ticker": "ABB.ST", "sector": "Electrification & Automation", "exchange": "STO"},
+    {"company": "Volvo", "ticker": "VOLV-B.ST", "sector": "Commercial Vehicles & Industrial", "exchange": "STO"},
+    {"company": "Assa Abloy", "ticker": "ASSA-B.ST", "sector": "Access Solutions", "exchange": "STO"},
+    {"company": "Epiroc", "ticker": "EPI-A.ST", "sector": "Mining & Infrastructure Equipment", "exchange": "STO"},
+    {"company": "Alfa Laval", "ticker": "ALFA.ST", "sector": "Heat Transfer & Separation", "exchange": "STO"},
+    {"company": "Saab", "ticker": "SAAB-B.ST", "sector": "Aerospace & Defense", "exchange": "STO"},
+    {"company": "Ericsson", "ticker": "ERIC-B.ST", "sector": "Telecommunications", "exchange": "STO"},
+    {"company": "Lifco", "ticker": "LIFCO-B.ST", "sector": "Industrial Serial Acquirer", "exchange": "STO"},
+    {"company": "Addtech", "ticker": "ADDT-B.ST", "sector": "Technical Solutions", "exchange": "STO"},
+    {"company": "Sweco", "ticker": "SWEC-B.ST", "sector": "Engineering & Architecture Consultancy", "exchange": "STO"},
+    {"company": "Trimble Inc.", "ticker": "TRMB", "sector": "Geospatial & Industrial Technology", "exchange": "NMS"},
+    {"company": "Topcon Corporation", "ticker": "7732.T", "sector": "Positioning & Optical Systems", "exchange": "TYO"},
+    {"company": "FARO Technologies", "ticker": "FARO", "sector": "3D Measurement & Reality Capture", "exchange": "NMS"},
+    {"company": "Renishaw plc", "ticker": "RSW.L", "sector": "Precision Metrology", "exchange": "LSE"},
+    {"company": "Bentley Systems", "ticker": "BSY", "sector": "Infrastructure & Digital Twin Software", "exchange": "NMS"},
+]
+
+
+def search_companies(query: str, max_results: int = 8) -> List[Dict[str, str]]:
+    """Search public companies by name or ticker via Yahoo Finance Search API with local fallback."""
+    q = (query or "").strip()
+    if not q:
+        return _FALLBACK_COMPANIES[:max_results]
+
+    ql = q.lower()
+    local_matches = [
+        item
+        for item in _FALLBACK_COMPANIES
+        if ql in item["company"].lower() or ql in item["ticker"].lower()
+    ]
+
+    remote_matches: List[Dict[str, str]] = []
+    try:
+        encoded = urllib.parse.quote(q)
+        url = f"https://query1.finance.yahoo.com/v1/finance/search?q={encoded}&quotesCount={max_results}&newsCount=0"
+        raw = _http_get(url, timeout=6, retries=0)
+        data = json.loads(raw.decode("utf-8"))
+        for quote in data.get("quotes") or []:
+            if quote.get("quoteType") not in ("EQUITY", None):
+                continue
+            symbol = (quote.get("symbol") or "").strip()
+            name = (quote.get("longname") or quote.get("shortname") or symbol).strip()
+            if not symbol or not name:
+                continue
+            remote_matches.append(
+                {
+                    "company": name,
+                    "ticker": symbol,
+                    "sector": (quote.get("sectorDisp") or quote.get("industryDisp") or "Public Equity").strip(),
+                    "exchange": (quote.get("exchDisp") or quote.get("exchange") or "").strip(),
+                }
+            )
+    except Exception:
+        pass
+
+    seen = set()
+    merged: List[Dict[str, str]] = []
+    # Prioritize local Nordic/curated matches first, then live Yahoo results
+    for item in local_matches + remote_matches:
+        key = item["ticker"].upper()
+        if key in seen:
+            continue
+        seen.add(key)
+        merged.append(item)
+        if len(merged) >= max_results:
+            break
+    return merged
 
 
 def _http_get(url: str, timeout: int = 12, retries: int = 2) -> bytes:

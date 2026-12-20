@@ -96,6 +96,19 @@ def write_pipeline_summary_csv(output_dir: Path, rows: List[Dict[str, str]]) -> 
     return path
 
 
+def render_dashboard_html(
+    payload: List[Dict[str, Any]],
+    live_app: bool = False,
+    gemini_active: bool = False,
+) -> str:
+    """Render the interactive dashboard HTML from prepared pipeline records."""
+    data_json = json.dumps(payload, ensure_ascii=False)
+    html = _DASHBOARD_TEMPLATE.replace("__PIPELINE_DATA__", data_json)
+    html = html.replace("__IS_LIVE_APP__", "true" if live_app else "false")
+    html = html.replace("__GEMINI_ACTIVE__", "true" if gemini_active else "false")
+    return html
+
+
 def write_html_dashboard(
     output_dir: Path,
     rows: List[Dict[str, str]],
@@ -121,8 +134,7 @@ def write_html_dashboard(
         item["sparkline"] = extra.get("sparkline") or []
         payload.append(item)
 
-    data_json = json.dumps(payload, ensure_ascii=False)
-    html = _DASHBOARD_TEMPLATE.replace("__PIPELINE_DATA__", data_json)
+    html = render_dashboard_html(payload, live_app=False, gemini_active=False)
     path.write_text(html, encoding="utf-8")
     return path
 
@@ -390,6 +402,113 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
       margin-bottom: 9px;
       cursor: pointer;
     }
+    .add-bar {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 20px;
+      margin-bottom: 20px;
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      flex-wrap: wrap;
+      box-shadow: 0 1px 4px rgba(15, 23, 42, 0.05);
+    }
+    .search-wrap {
+      position: relative;
+      flex: 1;
+      min-width: 280px;
+    }
+    .search-input {
+      width: 100%;
+      padding: 10px 14px;
+      border: 1.5px solid var(--border);
+      border-radius: 8px;
+      font-size: 14px;
+      outline: none;
+      transition: border-color 0.15s;
+    }
+    .search-input:focus { border-color: var(--accent); }
+    .suggestions {
+      position: absolute;
+      top: calc(100% + 4px);
+      left: 0;
+      right: 0;
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      box-shadow: 0 10px 28px rgba(11, 31, 51, 0.14);
+      z-index: 40;
+      max-height: 310px;
+      overflow-y: auto;
+      display: none;
+    }
+    .suggestions.open { display: block; }
+    .sugg-item {
+      padding: 10px 14px;
+      cursor: pointer;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid #f1f5f9;
+      gap: 10px;
+    }
+    .sugg-item:last-child { border-bottom: none; }
+    .sugg-item:hover { background: #f0f9ff; }
+    .sugg-name { font-weight: 600; font-size: 13.5px; color: var(--navy); }
+    .sugg-sub { font-size: 11.5px; color: var(--muted); }
+    .sugg-ticker {
+      background: #e0f2fe;
+      color: #0369a1;
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      font-family: monospace;
+      white-space: nowrap;
+    }
+    .primary-btn {
+      background: var(--navy);
+      color: #fff;
+      border: none;
+      padding: 10px 18px;
+      border-radius: 8px;
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .primary-btn:hover { background: var(--navy-soft); }
+    .primary-btn:disabled { opacity: 0.6; cursor: wait; }
+    .secondary-btn {
+      background: #f8fafc;
+      color: var(--navy);
+      border: 1px solid var(--border);
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .secondary-btn:hover { border-color: var(--accent); color: var(--accent); }
+    .status-toast {
+      font-size: 12.5px;
+      color: var(--accent);
+      font-weight: 500;
+      width: 100%;
+      display: none;
+    }
+    .remove-btn {
+      background: none;
+      border: none;
+      color: #94a3b8;
+      font-size: 16px;
+      cursor: pointer;
+      padding: 2px 6px;
+      border-radius: 4px;
+    }
+    .remove-btn:hover { background: #fee2e2; color: #b91c1c; }
   </style>
 </head>
 <body>
@@ -398,10 +517,25 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
       <h1>M&amp;A Target Screening &amp; Intelligence Dashboard</h1>
       <p>Live Market Metrics &bull; Automated API Collection &bull; Source-Grounded Synthesis &bull; Citation Verification</p>
     </div>
-    <div class="badge-header">ma-brief-agent &bull; Executive View</div>
+    <div class="badge-header" id="headerBadge">ma-brief-agent &bull; Executive View</div>
   </header>
 
   <main>
+    <div class="add-bar" id="liveAddBar" style="display:none;">
+      <div class="search-wrap">
+        <input
+          type="text"
+          id="companySearch"
+          class="search-input"
+          placeholder="Add company by name or ticker (e.g. Saab, VOLV-B.ST, Atlas Copco, Mycronic)..."
+          autocomplete="off"
+        />
+        <div class="suggestions" id="suggestionsBox"></div>
+      </div>
+      <button class="primary-btn" id="addManualBtn">+ Screen Target</button>
+      <button class="secondary-btn" id="refreshAllBtn">Refresh All</button>
+      <div class="status-toast" id="statusToast"></div>
+    </div>
     <div class="controls">
       <div class="btn-group" id="statusFilters">
         <button class="filter-btn active" data-status="ALL">All Statuses</button>
@@ -470,6 +604,7 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
             <th>Status</th>
             <th>Sources</th>
             <th>Engine</th>
+            <th id="removeColHeader" style="display:none;width:36px;"></th>
           </tr>
         </thead>
         <tbody id="tableBody"></tbody>
@@ -499,17 +634,173 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
   </div>
 
   <script>
-    const DATA = __PIPELINE_DATA__;
+    let DATA = __PIPELINE_DATA__;
+    const IS_LIVE_APP = __IS_LIVE_APP__;
+    const GEMINI_ACTIVE = __GEMINI_ACTIVE__;
     let activeStatus = "ALL";
     let activeSector = "ALL";
 
+    if (IS_LIVE_APP) {
+      document.getElementById("liveAddBar").style.display = "flex";
+      document.getElementById("removeColHeader").style.display = "table-cell";
+      document.getElementById("headerBadge").textContent = GEMINI_ACTIVE
+        ? "Live App • Gemini AI Active"
+        : "Live App • Deterministic Mode (add GEMINI_API_KEY in .env)";
+    }
+
     const sectorSelect = document.getElementById("sectorFilter");
-    [...new Set(DATA.map(d => d.sector).filter(Boolean))].sort().forEach(sec => {
-      const opt = document.createElement("option");
-      opt.value = sec;
-      opt.textContent = sec;
-      sectorSelect.appendChild(opt);
-    });
+    function rebuildSectorDropdown() {
+      const current = sectorSelect.value;
+      sectorSelect.innerHTML = '<option value="ALL">All Sectors</option>';
+      [...new Set(DATA.map(d => d.sector).filter(Boolean))].sort().forEach(sec => {
+        const opt = document.createElement("option");
+        opt.value = sec;
+        opt.textContent = sec;
+        sectorSelect.appendChild(opt);
+      });
+      if ([...sectorSelect.options].some(o => o.value === current)) {
+        sectorSelect.value = current;
+      } else {
+        activeSector = "ALL";
+      }
+    }
+    rebuildSectorDropdown();
+
+    // ==================== LIVE AUTOCOMPLETE & ADD ====================
+    const searchInput = document.getElementById("companySearch");
+    const suggBox = document.getElementById("suggestionsBox");
+    const toast = document.getElementById("statusToast");
+    const addBtn = document.getElementById("addManualBtn");
+    const refreshBtn = document.getElementById("refreshAllBtn");
+    let searchTimer = null;
+    let lastSuggestions = [];
+
+    function showToast(msg, isErr = false) {
+      toast.style.display = "block";
+      toast.style.color = isErr ? "#b91c1c" : "#0284c7";
+      toast.textContent = msg;
+    }
+
+    async function fetchSuggestions(q) {
+      if (!IS_LIVE_APP) return;
+      try {
+        const resp = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
+        const json = await resp.json();
+        lastSuggestions = json.results || [];
+        renderSuggestions(lastSuggestions);
+      } catch (e) {
+        suggBox.classList.remove("open");
+      }
+    }
+
+    function renderSuggestions(list) {
+      if (!list.length) {
+        suggBox.classList.remove("open");
+        return;
+      }
+      suggBox.innerHTML = "";
+      list.forEach(item => {
+        const div = document.createElement("div");
+        div.className = "sugg-item";
+        div.innerHTML = `
+          <div>
+            <div class="sugg-name">${escapeHtml(item.company)}</div>
+            <div class="sugg-sub">${escapeHtml(item.sector || "Public Equity")}${item.exchange ? " • " + escapeHtml(item.exchange) : ""}</div>
+          </div>
+          <span class="sugg-ticker">${escapeHtml(item.ticker)}</span>
+        `;
+        div.addEventListener("click", () => {
+          suggBox.classList.remove("open");
+          searchInput.value = "";
+          addCompany(item.company, item.ticker, item.sector);
+        });
+        suggBox.appendChild(div);
+      });
+      suggBox.classList.add("open");
+    }
+
+    async function addCompany(company, ticker, sector) {
+      addBtn.disabled = true;
+      showToast(`Screening ${company} (${ticker || "lookup"}) — fetching market data, news & synthesizing brief...`);
+      try {
+        const resp = await fetch("/api/add", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ company, ticker, sector }),
+        });
+        const json = await resp.json();
+        if (!resp.ok || json.error) {
+          showToast(`Error: ${json.error || resp.statusText}`, true);
+          return;
+        }
+        DATA = json.items || DATA;
+        rebuildSectorDropdown();
+        render();
+        showToast(`Added ${json.item.company_name} (${json.item.verification_status})!`);
+        openDrawer(json.item);
+      } catch (err) {
+        showToast(`Request failed: ${err}`, true);
+      } finally {
+        addBtn.disabled = false;
+      }
+    }
+
+    if (IS_LIVE_APP) {
+      searchInput.addEventListener("focus", () => fetchSuggestions(searchInput.value));
+      searchInput.addEventListener("input", () => {
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(() => fetchSuggestions(searchInput.value), 180);
+      });
+      searchInput.addEventListener("keydown", e => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          suggBox.classList.remove("open");
+          const val = searchInput.value.trim();
+          if (!val) return;
+          if (lastSuggestions.length > 0) {
+            const top = lastSuggestions[0];
+            searchInput.value = "";
+            addCompany(top.company, top.ticker, top.sector);
+          } else {
+            searchInput.value = "";
+            addCompany(val, val.includes(".") || val === val.toUpperCase() ? val : "", "");
+          }
+        }
+      });
+      addBtn.addEventListener("click", () => {
+        const val = searchInput.value.trim();
+        if (!val) { fetchSuggestions(""); searchInput.focus(); return; }
+        suggBox.classList.remove("open");
+        searchInput.value = "";
+        if (lastSuggestions.length > 0) {
+          const top = lastSuggestions[0];
+          addCompany(top.company, top.ticker, top.sector);
+        } else {
+          addCompany(val, val.includes(".") || val === val.toUpperCase() ? val : "", "");
+        }
+      });
+      refreshBtn.addEventListener("click", async () => {
+        refreshBtn.disabled = true;
+        showToast("Refreshing live market data, news & briefs for all companies...");
+        try {
+          const resp = await fetch("/api/refresh", { method: "POST" });
+          const json = await resp.json();
+          if (json.items) {
+            DATA = json.items;
+            rebuildSectorDropdown();
+            render();
+            showToast(`Refreshed ${DATA.length} companies!`);
+          }
+        } catch (err) {
+          showToast(`Refresh failed: ${err}`, true);
+        } finally {
+          refreshBtn.disabled = false;
+        }
+      });
+      document.addEventListener("click", e => {
+        if (!e.target.closest(".search-wrap")) suggBox.classList.remove("open");
+      });
+    }
 
     document.querySelectorAll("#statusFilters .filter-btn").forEach(btn => {
       btn.addEventListener("click", () => {
@@ -695,8 +986,28 @@ _DASHBOARD_TEMPLATE = r"""<!DOCTYPE html>
           <td><span class="pill ${pillClass}">${r.verification_status}</span></td>
           <td>${r.sources_found}</td>
           <td style="color:var(--muted);font-size:12px;">${r.engine}</td>
+          ${IS_LIVE_APP ? '<td><button class="remove-btn" title="Remove">&times;</button></td>' : ""}
         `;
-        tr.addEventListener("click", () => openDrawer(r));
+        tr.addEventListener("click", e => {
+          if (e.target.closest(".remove-btn")) return;
+          openDrawer(r);
+        });
+        if (IS_LIVE_APP) {
+          tr.querySelector(".remove-btn").addEventListener("click", async e => {
+            e.stopPropagation();
+            const resp = await fetch("/api/remove", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ company: r.company_name }),
+            });
+            const json = await resp.json();
+            if (json.items) {
+              DATA = json.items;
+              rebuildSectorDropdown();
+              render();
+            }
+          });
+        }
         tbody.appendChild(tr);
       });
     }
