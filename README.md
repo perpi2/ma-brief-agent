@@ -18,7 +18,7 @@ Target CSV / CLI  ──▶  fetchers.py (Wikipedia REST API + Google News RSS)
                              │
                              ▼
                        renderer.py (Markdown Brief + Human Review Checklist
-                                    + pipeline_summary.csv)
+                                    + pipeline_summary.csv + dashboard.html)
 ```
 
 ## Key Design Principles
