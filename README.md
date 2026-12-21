@@ -11,6 +11,20 @@ An automated Python workflow and local web app for M&A target screening, competi
 
 The core screening pipeline, CLI, unit tests, and HTML dashboard run on the **Python standard library alone**. Only the PDF Q&A and PowerPoint export features use optional packages listed in `requirements.txt`.
 
+## Preview
+
+### Executive Screening Dashboard & Quality Gate
+![M&A Screening Dashboard Overview](docs/dashboard_overview.png)
+
+### Nasdaq Stockholm Target Pipeline
+![M&A Pipeline Table](docs/pipeline_table.png)
+
+### Target Company Drawer — Live Market Metrics, Chart & Pitch Deck / Tear Sheet Export
+![Sandvik Company Drawer](docs/company_drawer_sandvik.png)
+
+### Multi-PDF Annual & Quarterly Report Due Diligence Q&A (Verified `[p. N]` Citations)
+![Sandvik Annual Report PDF Due Diligence Q&A](docs/pdf_dd_qa_sandvik.png)
+
 ## Architecture
 
 ```text
