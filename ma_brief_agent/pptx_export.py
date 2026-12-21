@@ -10,21 +10,21 @@ from typing import Any, Dict, List, Optional, Tuple
 # CENTRALIZED DESIGN THEME — Edit colors, fonts & footer branding in one place!
 # =============================================================================
 PPTX_THEME: Dict[str, Any] = {
-    "navy": (11, 31, 51),           # Primary IB dark navy
-    "navy_mid": (22, 50, 79),       # Secondary cover card fill
+    "navy": (15, 37, 55),           # Primary Nordic IB navy (#0F2537)
+    "navy_mid": (29, 50, 69),       # Secondary navy hover (#1D3245)
     "accent": (2, 132, 199),        # Corporate sky/steel blue
     "gold": (217, 155, 38),         # Thin executive accent bar
-    "text_dark": (15, 23, 42),      # Primary body text
-    "muted": (100, 116, 139),       # Secondary captions & footers
-    "light_bg": (244, 246, 249),    # Soft slate table stripe / card
-    "border": (218, 225, 235),      # Crisp subtle hairline border
-    "grid": (226, 232, 240),        # Chart gridlines
-    "green": (21, 128, 61),         # Positive return / PASS / APPROVED
-    "green_bg": (220, 252, 231),
-    "amber": (180, 83, 9),          # IN_PROGRESS / WARN
-    "amber_bg": (254, 243, 199),
-    "red": (185, 28, 28),           # Negative return / REVIEW
-    "red_bg": (254, 226, 226),
+    "text_dark": (15, 23, 42),      # Primary body text (#0F172A)
+    "muted": (100, 116, 139),       # Secondary captions & footers (#64748B)
+    "light_bg": (248, 250, 252),    # Off-white canvas / table stripe (#F8FAFC)
+    "border": (226, 232, 240),      # Crisp hairline border (#E2E8F0)
+    "grid": (226, 232, 240),        # Chart gridlines (#E2E8F0)
+    "green": (5, 150, 105),         # Positive return / PASS / APPROVED (#059669)
+    "green_bg": (236, 253, 245),    # Emerald container (#ECFDF5)
+    "amber": (217, 119, 6),         # IN_PROGRESS / WARN (#D97706)
+    "amber_bg": (255, 251, 235),    # Amber container (#FFFBEB)
+    "red": (220, 38, 38),           # Negative return / REVIEW (#DC2626)
+    "red_bg": (254, 242, 242),      # Crimson container (#FEF2F2)
     "white": (255, 255, 255),
     "heading_font": "Segoe UI",
     "body_font": "Calibri",
