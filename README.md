@@ -6,7 +6,8 @@ An automated Python workflow and local web app for M&A target screening, competi
 - A Power BI/Excel-ready `output/pipeline_summary.csv`
 - A local interactive web app (`app.py` / `start_app.bat`) with live ticker/name autocomplete, share-price charts, persistent analyst reviews with comments & evidence links
 - **Annual & Quarterly Report Due Diligence Q&A (`pdf_dd.py`)** — upload and permanently save multiple PDFs per company (e.g., Annual Report + latest Q1–Q4 report), open saved PDFs inline, switch between individual reports or **Compare All Reports** with verified `[Doc K, p. N]` / `[p. N]` citations and persistent Q&A history
-- **1-Slide PowerPoint Tear Sheet Export (`pptx_export.py`)** — generate an executive 16:9 `.pptx` slide complete with KPI cards, a native editable share-price line chart, strategic summary, DD questions, and review sign-off status
+- **1-Slide Tear Sheet & 4-Slide IB Pitch Deck Export (`pptx_export.py`)** — generate either an executive 1-slide Company Tear Sheet or a full 4-slide IB Pitch Deck (`Cover`, `Executive Summary & KPIs`, `1Y Share Price Chart & 52W Range`, `Strategic Thesis & DD Sign-Off`), with drop-in corporate template support (`templates/corporate_template.pptx`)
+- **Unified Nordic IB Executive Dashboard (`renderer.py`)** — flat institutional UI with live KPI cards, sortable pipeline table, interactive company drawer, and 9 automated unit tests
 
 The core screening pipeline, CLI, unit tests, and HTML dashboard run on the **Python standard library alone**. Only the PDF Q&A and PowerPoint export features use optional packages listed in `requirements.txt`.
 
@@ -19,7 +20,7 @@ Target CSV / CLI / Web App (app.py)
         ├──▶ analyzer.py     (Gemini REST API w/ strict citations OR deterministic fallback)
         ├──▶ verifier.py     (Automated [Source N] citation & structure gate)
         ├──▶ pdf_dd.py       (PDF page extraction, bilingual EN/SV retrieval, [p. N] verification)
-        ├──▶ pptx_export.py  (1-slide 16:9 PowerPoint Company Tear Sheet w/ native chart)
+        ├──▶ pptx_export.py  (1-slide Tear Sheet & 4-slide IB Pitch Deck w/ native charts & templates)
         └──▶ renderer.py     (Markdown Brief + Interactive Review + CSV + HTML Dashboard)
 ```
 
